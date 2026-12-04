@@ -73,3 +73,21 @@ optional emulator startup, and installing/running Rerun from within the repo.
 The temporary clone-validation containers and volumes were removed afterwards;
 the main application stack was left running. Changes have not been committed
 or pushed to the actual project remote by this validation workflow.
+
+
+## Integrated emulator default startup patch
+
+The emulator is now in the default Compose deployment. Healthy ROS master,
+virtual robot and bridge dependencies gate the gateway and Studio startup.
+The bridge readiness endpoint checks its backend connections independently of
+lab feedback publication. The launcher verifies emulator status and lab APIs.
+The dashboard describes automatic startup, and transient gateway errors give
+recovery instructions instead of exposing Docker DNS exceptions.
+
+Validation: a new isolated default deployment started all six services without
+profiles or an emulator flag. The dashboard reported connected feedback at
+20 Hz. Disabling feedback deliberately reported disconnected, and restoring
+lab configuration recovered feedback. Studio TypeScript and Vite build passed.
+All 11 root tests passed, including default-stack readiness and DNS error
+handling regression tests. This patch does not connect the ROS emulator to
+MuJoCo or activate physical robot motion.

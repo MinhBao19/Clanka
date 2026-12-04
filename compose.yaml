@@ -67,7 +67,7 @@ services:
       simulator:
         condition: service_healthy
       web:
-        condition: service_started
+        condition: service_healthy
     restart: 'no'
     stdin_open: true
     tty: true
@@ -76,13 +76,36 @@ services:
     build: ./web
     volumes:
     - profiles:/data
+    depends_on:
+      bridge:
+        condition: service_healthy
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - "import urllib.request; r=urllib.request.Request('http://127.0.0.1:8080/api/profiles'); urllib.request.urlopen(r, timeout=3)"
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
   master:
     image: ros:noetic-ros-core
     command: roscore
     environment:
       ROS_HOSTNAME: master
-    profiles:
-    - emulator
+    restart: unless-stopped
+    healthcheck:
+      test:
+      - CMD
+      - python3
+      - -c
+      - "import xmlrpc.client; assert xmlrpc.client.ServerProxy('http://127.0.0.1:11311').getPid('/healthcheck')[0] == 1"
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
   virtual-baxter:
     image: ros:noetic-ros-core
     command: python3 /app/robot.py
@@ -91,9 +114,20 @@ services:
       ROS_HOSTNAME: virtual-baxter
     volumes:
     - ./robot:/app:ro
-    restart: on-failure
-    profiles:
-    - emulator
+    depends_on:
+      master:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test:
+      - CMD
+      - python3
+      - -c
+      - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/config', timeout=3)"
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
   bridge:
     image: ros:noetic-ros-core
     command: python3 /app/bridge.py
@@ -102,9 +136,22 @@ services:
       ROS_HOSTNAME: bridge
     volumes:
     - ./bridge:/app:ro
-    restart: on-failure
-    profiles:
-    - emulator
+    depends_on:
+      master:
+        condition: service_healthy
+      virtual-baxter:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test:
+      - CMD
+      - python3
+      - -c
+      - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3)"
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
 volumes:
   studio_node_modules: {}
   profiles: {}

@@ -60,6 +60,22 @@ class Handler(BaseHTTPRequestHandler):
         except urllib.error.HTTPError as e: self.send_error(e.code)
         except Exception: self.send_error(503)
     def do_GET(self):
+        if self.path == '/health':
+            # Readiness checks must still pass when a user deliberately
+            # suppresses feedback in the lab. Verify the backend connections.
+            try:
+                if rospy.get_master().getPid()[0] != 1:
+                    raise RuntimeError('ROS master unavailable')
+                with urllib.request.urlopen('http://virtual-baxter:8091/config', timeout=2) as r:
+                    r.read()
+                body = b'{"status":"ok"}'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(body)
+            except Exception:
+                self.send_error(503, 'Emulator is reconnecting')
+            return
         if self.path == "/lab":
             try:
                 with urllib.request.urlopen("http://virtual-baxter:8091/config",timeout=2) as r: body=r.read()

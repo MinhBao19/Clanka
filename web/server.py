@@ -51,7 +51,11 @@ class Handler(BaseHTTPRequestHandler):
             try: obj=json.loads(body)
             except ValueError: obj={'error':'Backend HTTP %s'%code}; code=code if code>=400 else 502
             self.reply(obj,code)
-        except Exception as exc: self.error(503,'Backend unavailable: '+str(exc))
+        except Exception as exc:
+            if url.startswith('http://bridge:8090/'):
+                self.error(503, 'Emulator is starting or reconnecting. If this persists, run ./start.sh and check ./logs.sh.')
+            else:
+                self.error(503,'Backend unavailable: '+str(exc))
     def do_POST(self):
         if not self.local(): self.error(403,'Local same-origin requests only'); return
         try:

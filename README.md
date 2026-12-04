@@ -1,7 +1,7 @@
 # Baxter Connect + RobotSim + Rerun
 
 Baxter Connect v0.6.1 integrates RobotSim v0.4.0-alpha.2 (MuJoCo), an interactive
-Studio dashboard, connection profiles, an optional ROS emulator, and a Python
+Studio dashboard, connection profiles, an integrated ROS emulator, and a Python
 bridge for live Rerun visualization and recordings. Physical Baxter motion
 is not implemented.
 
@@ -44,7 +44,7 @@ cd Clanka
 ```
 
 Run commands from the repository root, not `RobotSim/`. Installation creates
-`.env` from `.env.example` if missing, builds the three default services,
+`.env` from `.env.example` if missing, builds the application services,
 refreshes Studio dependencies from the lockfile, starts the application, and
 waits for the simulator and profile gateway. It opens the browser when possible.
 The complete simulator assets are included; the original distribution archive
@@ -80,7 +80,7 @@ Control Baxter in Studio and inspect its geometry and telemetry in Rerun.
 Select the `sim_time` timeline. The bridge supplies a large 3D view and grouped
 position, velocity, force and control plots. Plot axes have adjustable fixed
 ranges so tiny near-zero solver noise is not magnified; raw values are preserved.
-The optional ROS emulator is not required for this bridge.
+The Rerun bridge reads MuJoCo simulation data; the integrated ROS emulator runs separately.
 
 ```bash
 # Change the API address if you customized its port:
@@ -134,18 +134,17 @@ Keep an existing `.env` when pulling; compare it with `.env.example` for new
 settings. Defaults are Studio 8081, API 8001, UDP 5551, and `configs/baxter.yaml`.
 All published ports bind to localhost. The Compose project name remains
 `baxter-connect-v060` for compatibility with the supplied portable image names.
-Use `./scripts/compose.sh` for Compose operations so optional overrides and the
+Use `./scripts/compose.sh` for Compose operations so host-agent overrides and the
 project name remain consistent. Two clones using this name share the same
 Compose deployment; they are not isolated instances.
 
-## Optional lightweight ROS emulator
+## Integrated lightweight ROS emulator
 
-The emulator is separate from the MuJoCo robot in Studio and is disabled by
-default. Start its services explicitly:
-
-```bash
-BAXTER_EMULATOR=1 ./scripts/compose.sh up -d
-```
+The ROS master, virtual Baxter and feedback bridge start automatically with
+`./install.sh` or `./start.sh`. No environment flag or separate startup command
+is needed. Compose waits for the ROS master, virtual robot and bridge to become
+healthy before starting the gateway and Studio. The launcher also verifies the
+emulator status and lab endpoints before reporting that the app is ready.
 
 The first launch downloads `ros:noetic-ros-core`. Open the Emulator panel in
 Studio. Feedback should connect at approximately 20 Hz. Motion remains disabled
@@ -153,15 +152,20 @@ until you click Arm; targets expire after five seconds. Starting this emulator
 does not make it drive the MuJoCo robot.
 
 If the panel reports a name resolution error for `bridge`, check that the
-optional services are running:
+services are healthy:
 
 ```bash
-BAXTER_EMULATOR=1 ./scripts/compose.sh ps -a
-BAXTER_EMULATOR=1 ./scripts/compose.sh logs --tail=100 master virtual-baxter bridge
+./scripts/compose.sh ps -a
+./scripts/compose.sh logs --tail=100 master virtual-baxter bridge
+./start.sh
 ```
 
-`BAXTER_EMULATOR=1 ./start.sh` starts Studio and the emulator together. The
-optional host networking agent and port-profile tools are described in the
+Transient reconnects show a descriptive message and are retried automatically
+by the panel. Deliberately disabling feedback or suppressing messages in the
+lab can still produce a disconnected-feedback state; that is part of the lab.
+Backend readiness does not depend on the lab publishing feedback.
+
+The optional host networking agent and port-profile tools are described in the
 [supplied distribution documentation](docs/Baxter-Connect-distribution-README.md).
 Its version heading and older port examples are historical; use the ports above.
 
@@ -196,7 +200,7 @@ and `UNIFIED-UI-README.md` are historical reports from the supplied release.
 
 - `RobotSim/`: simulator source, Studio, configs, tests and robot assets.
 - `web/`, `networking/`: settings gateway and optional host networking tools.
-- `bridge/`, `robot/`: optional lightweight ROS emulator.
+- `bridge/`, `robot/`: integrated lightweight ROS emulator.
 - `tools/rerun/`: maintained Rerun bridge and repo-local launchers.
 - `docs/`: preserved upstream instructions and integration reports.
 
