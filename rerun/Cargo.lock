@@ -3996,6 +3996,7 @@ dependencies = [
  "re_workspace_hack",
  "rerun",
  "serde_json",
+ "ureq",
 ]
 
 [[package]]

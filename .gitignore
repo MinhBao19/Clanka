@@ -1,3 +1,49 @@
+# Rust build output (keep Cargo.lock and all source files).
+target/
+target_pixi/
+target_pixi_wasm/
+target_ra/
+target_wasm/
 
-/rerun/target/
-/target/
+# Python environments, bytecode, test and tooling caches.
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+
+# Frontend dependencies and generated output.
+node_modules/
+.vite/
+dist/
+
+# Local telemetry recordings and runtime output.
+*.rrd
+*.rrbl
+*.log
+*.pid
+.cache/
+
+# Local settings and secrets; keep shareable environment templates.
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Editor/OS temporary files.
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Original portable extraction, retained locally as reference only.
+# The active native viewer is in rerun/ and the bridge is in tools/rerun/.
+/Baxter-Connect-v0.6.1-Portable-20261204-153649-20261204T045003Z-1-001/

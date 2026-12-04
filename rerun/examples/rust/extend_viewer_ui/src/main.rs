@@ -1,5 +1,7 @@
 //! This example shows how to wrap the Rerun Viewer in your own GUI.
 
+use re_viewer::SystemCommandSender as _;
+use rerun::external::re_viewer_context::TimeControlCommand;
 use rerun::external::{
     arrow, eframe, egui, re_build_info, re_chunk_store, re_crash_handler, re_entity_db,
     re_grpc_server, re_log, re_log_types, re_memory, re_sdk_types, re_viewer, tokio,
@@ -27,14 +29,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // There are other ways of "feeding" the viewer though - all you need is a `re_log_channel::LogReceiver`.
     let (rx, _grpc_server_handle) = re_grpc_server::spawn_with_recv(
         re_grpc_server::ServerListener::bind("127.0.0.1:9877".parse()?)?,
-        Default::default(),
+        re_grpc_server::ServerOptions {
+            memory_limit: re_grpc_server::MemoryLimit::from_bytes(64 * 1024 * 1024),
+            playback_behavior: re_grpc_server::PlaybackBehavior::NewestFirst,
+            ..Default::default()
+        },
         re_grpc_server::shutdown::never(),
     );
 
     let mut native_options = re_viewer::native::eframe_options(None);
-    native_options.viewport = native_options
-        .viewport
-        .with_app_id("clanka_native_studio");
+    native_options.viewport = native_options.viewport.with_app_id("clanka_native_studio");
 
     let startup_options = re_viewer::StartupOptions::default();
 
@@ -57,11 +61,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None,
                 re_viewer::AsyncRuntimeHandle::from_current_tokio_runtime_or_wasmbindgen()?,
             );
+            // Keep live history bounded even when a previous viewer session
+            // saved a larger memory preference.
+            rerun_app.app_options_mut().memory_limit =
+                re_memory::MemoryLimit::from_bytes(512 * 1024 * 1024);
             rerun_app.add_log_receiver(rx);
             Ok(Box::new(MyApp {
-        rerun_app,
-        controls: RobotControls::default(),
-    }))
+                rerun_app,
+                controls: RobotControls::default(),
+                was_live_control: false,
+            }))
         }),
     )?;
 
@@ -71,6 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 struct MyApp {
     rerun_app: re_viewer::App,
     controls: RobotControls,
+    was_live_control: bool,
 }
 
 impl eframe::App for MyApp {
@@ -106,18 +116,38 @@ impl MyApp {
         ui.separator();
 
         egui::ScrollArea::vertical().show(ui, |ui| {
-        self.controls.ui(ui);
-
-        ui.separator();
-
-        ui.collapsing("Rerun data inspector", |ui| {
-            if let Some(entity_db) = self.rerun_app.recording_db() {
-                entity_db_ui(ui, entity_db);
-            } else {
-                ui.label("Waiting for telemetry...");
+            self.controls.ui(ui);
+            let live_control = self.controls.is_live_control();
+            if live_control && !self.was_live_control {
+                // Playing simulation time at 1x drifts behind accelerated
+                // simulation. Live control must observe the newest wall-time sample.
+                self.rerun_app.command_sender.send_system(
+                    re_viewer::SystemCommand::TimeControlCommands {
+                        store_id: None,
+                        time_commands: vec![
+                            TimeControlCommand::SetActiveTimeline(
+                                re_log_types::TimelineName::log_time(),
+                            ),
+                            TimeControlCommand::SetPlayState(
+                                re_sdk_types::blueprint::components::PlayState::Following,
+                            ),
+                        ],
+                        reply: None,
+                    },
+                );
             }
+            self.was_live_control = live_control;
+
+            ui.separator();
+
+            ui.collapsing("Rerun data inspector", |ui| {
+                if let Some(entity_db) = self.rerun_app.recording_db() {
+                    entity_db_ui(ui, entity_db);
+                } else {
+                    ui.label("Waiting for telemetry...");
+                }
+            });
         });
-    });
     }
 }
 
@@ -212,8 +242,6 @@ fn format_arrow(array: &dyn arrow::array::Array) -> String {
     // Fallback:
     format!("{num_bytes} bytes")
 }
-
-
 
 mod native_controls;
 use native_controls::RobotControls;

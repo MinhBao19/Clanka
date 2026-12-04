@@ -1,5 +1,29 @@
 # RobotSim
 
+## Native Rerun latency patch (this branch)
+
+```bash
+./tools/rerun/install.sh
+./start-native.sh
+```
+
+Keep RobotSim running on `http://127.0.0.1:8001`. If its Compose project is in
+another checkout, set `BAXTER_PROJECT_DIR` to that checkout before launching.
+This branch contains the native Rerun source fork; the older Docker instructions
+below describe the standalone backend. The first native launch builds the patched
+viewer in release mode and needs Rust 1.98.1 and the Linux build dependencies in
+`rerun/BUILD.md`. The Python bridge needs Python 3.12+.
+
+The patch adds independent 30 Hz pose / 10 Hz telemetry reads, latest-sample
+queues, grouped scalar logging, a 10-second plot window, bounded live history,
+faster native controls and automatic Follow-live selection when live arm controls
+are enabled. Scalar precision is retained. `send_columns` is implemented as an
+option; small column batches benchmarked worse, so grouped live rows are default.
+
+See [the bridge guide](tools/rerun/README.md) for measurements, validation commands,
+column-mode options and use with a separate native-source checkout. Rebuild the
+viewer to apply the Rust fixes; restarting only Python does not update native controls.
+
 **Version:** v0.4.0-alpha.2  
 **Status:** Alpha — Active Development  
 **Physics Engine:** MuJoCo  

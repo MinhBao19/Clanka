@@ -8,10 +8,11 @@ publish = false
 
 [[bin]]
 name = "extend_viewer_ui"
-test = false
+test = true
 
 [dependencies]
 serde_json.workspace = true
+ureq.workspace = true
 rerun = { path = "../../../crates/top/rerun", default-features = false, features = [
   "native_viewer",
   "sdk",
