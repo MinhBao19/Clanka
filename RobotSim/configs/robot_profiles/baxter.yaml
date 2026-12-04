@@ -1,0 +1,48 @@
+architecture: dual_arm
+groups:
+  left_arm:
+  - left_s0
+  - left_s1
+  - left_e0
+  - left_e1
+  - left_w0
+  - left_w1
+  - left_w2
+  right_arm:
+  - right_s0
+  - right_s1
+  - right_e0
+  - right_e1
+  - right_w0
+  - right_w1
+  - right_w2
+  both_arms:
+  - left_s0
+  - left_s1
+  - left_e0
+  - left_e1
+  - left_w0
+  - left_w1
+  - left_w2
+  - right_s0
+  - right_s1
+  - right_e0
+  - right_e1
+  - right_w0
+  - right_w1
+  - right_w2
+  head:
+  - head_pan
+end_effectors:
+  left_hand:
+    body: left_gripper_tcp
+    group: left_arm
+    actuator: left_gripper_position
+    open_control: 0.020833
+    closed_control: 0.0
+  right_hand:
+    body: right_gripper_tcp
+    group: right_arm
+    actuator: right_gripper_position
+    open_control: 0.020833
+    closed_control: 0.0

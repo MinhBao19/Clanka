@@ -1,613 +1,236 @@
-# RobotSim
+# Baxter Connect + RobotSim + Rerun
 
-**Version:** v0.4.0-alpha.2  
-**Status:** Alpha — Active Development  
-**Physics Engine:** MuJoCo  
-**Deployment:** Docker Compose  
-**Default Robot:** Baxter
+Baxter Connect v0.6.1 integrates RobotSim v0.4.0-alpha.2 (MuJoCo), an interactive
+Studio dashboard, connection profiles, an optional ROS emulator, and a Python
+bridge for live Rerun visualization and recordings. Physical Baxter motion
+is not implemented.
 
-## 1. Overview
+## Prerequisites
 
-RobotSim is a standalone robotics simulation platform designed for developing, testing and evaluating robotic controllers, motion planning algorithms and AI-driven robotic systems.
+The supported baseline is Ubuntu 22.04 or 24.04 on x86-64 with a WebGL browser.
+Install Docker Engine (or Docker Desktop) with the Compose and Buildx plugins
+using [Docker's installation instructions](https://docs.docker.com/engine/install/ubuntu/).
+Docker must be running. The scripts can use sudo if your user lacks Docker access.
 
-The platform provides a real-time physics simulation, an interactive web-based interface and communication interfaces for external controllers.
-
-Although the platform currently focuses on Baxter, its architecture is designed to support multiple robot models and configurations.
-
-RobotSim operates independently of ROS and does not require access to a physical robot.
-
-## 2. Features
-
-- Real-time MuJoCo physics simulation.
-- Interactive 3D web-based simulation interface.
-- Baxter dual-arm robot with 14 arm joints, head rotation and functional mechanical grippers.
-- Joint position control and state monitoring.
-- Forward and inverse kinematics.
-- Jacobian computation.
-- Cartesian end-effector control.
-- Configurable simulation environments.
-- REST, WebSocket and UDP communication.
-- Python SDK for external controller development.
-- Controller ownership and heartbeat management.
-- Fixed-step and real-time simulation modes.
-- Telemetry recording.
-- Automatic Docker service startup.
-- Automatic browser launch.
-- Automated regression testing.
-
-## 3. System Requirements
-
-### Required software
-
-- Docker Engine or Docker Desktop.
-- Docker Compose V2.
-- Modern web browser.
-- Bash.
-- curl.
-- xdg-open for automatic browser launch on Linux.
-
-Ubuntu 24.04 LTS is the primary development environment.
-
-Python, Node.js, MuJoCo and other application dependencies are managed through Docker and do not need to be installed separately for normal operation.
-
-### Recommended hardware
-
-| Component | Recommendation |
-|---|---|
-| CPU | Modern 4-core processor or better |
-| RAM | 16 GB or more |
-| GPU | Hardware-accelerated graphics recommended |
-| Storage | At least 10 GB available |
-| Network | Internet connection for initial installation |
-
-A dedicated NVIDIA GPU is not mandatory for basic simulation and browser-based rendering.
-
-## 4. Installation
-
-Obtain the complete RobotSim distribution archive:
-
-```text
-RobotSim_v0.4.0-alpha.2_full.tar.gz
-```
-
-Extract the archive:
+Install the host utilities:
 
 ```bash
-mkdir -p ~/ros_stuff
-
-tar -xzf RobotSim_v0.4.0-alpha.2_full.tar.gz \
-    -C ~/ros_stuff
-
-cd ~/ros_stuff/RobotSim
+sudo apt update
+sudo apt install -y git bash curl gzip python3 python3-venv xdg-utils
 ```
 
-Ensure the launcher scripts are executable:
-
-```bash
-chmod +x start.sh stop.sh
-```
-
-Verify Docker availability:
+Verify Docker:
 
 ```bash
 docker --version
 docker compose version
+docker buildx version
+docker info
 ```
 
-Build the Docker images:
+Internet is needed for the first source build and Rerun package installation.
+MuJoCo, simulator Python dependencies and Node.js run inside Docker. Rerun runs
+on the host in a separate virtual environment and opens a native GUI. The pinned
+Rerun environment requires Python 3.12+, included with Ubuntu 24.04. On Ubuntu
+22.04, provide a separate Python 3.12+ interpreter and its venv support, then
+use `RERUN_PYTHON=python3.12 ./tools/rerun/install.sh`.
+
+## Clone and run Studio
 
 ```bash
-docker compose build
+git clone https://github.com/MinhBao19/Clanka.git
+cd Clanka
+./install.sh
 ```
 
-The initial build requires an internet connection and may take several minutes.
+Run commands from the repository root, not `RobotSim/`. Installation creates
+`.env` from `.env.example` if missing, builds the three default services,
+refreshes Studio dependencies from the lockfile, starts the application, and
+waits for the simulator and profile gateway. It opens the browser when possible.
+The complete simulator assets are included; the original distribution archive
+and prebuilt images are not needed for this source-based installation.
 
-## 5. Starting RobotSim
-
-From the project directory, execute:
-
-```bash
-./start.sh
-```
-
-The launcher automatically:
-
-1. Starts the simulator container.
-2. Starts the RobotSim API server.
-3. Loads the Baxter simulation configuration.
-4. Waits for the simulation API to become available.
-5. Starts and checks RobotSim Studio.
-6. Opens RobotSim Studio in the default web browser.
-
-If the browser does not open automatically, navigate to:
-
-```text
-http://localhost:8080
-```
-
-Alternatively, start the containers without opening the browser:
-
-```bash
-docker compose up -d
-```
-
-## 6. Stopping RobotSim
-
-Stop all RobotSim services:
-
-```bash
-./stop.sh
-```
-
-Alternatively:
-
-```bash
-docker compose stop
-```
-
-To stop and remove the containers:
-
-```bash
-docker compose down
-```
-
-Stopping or removing the containers does not delete the project source code or robot assets.
-
-## 7. Service Architecture
-
-```text
-RobotSim
-│
-├── Simulator Container
-│   ├── MuJoCo Physics Engine
-│   ├── Simulation Engine
-│   ├── Robot Models
-│   ├── Kinematics
-│   ├── Controller Management
-│   └── Communication API
-│
-├── Studio Container
-│   ├── React
-│   ├── TypeScript
-│   ├── Three.js
-│   └── Interactive Robot Interface
-│
-└── External Applications
-    ├── Python SDK
-    ├── Custom Controllers
-    ├── AI Agents
-    └── Research Applications
-```
-
-### Network services
-
-| Service | Protocol | Default port |
-|---|---|---:|
-| RobotSim Studio | HTTP | 8080 |
-| Simulation API | HTTP | 8000 |
-| Real-time communication | WebSocket | 8000 |
-| External controller communication | UDP | 5550 |
-
-### Local service addresses
-
-| Service | Address |
+| Service | Default address |
 |---|---|
-| Studio | `http://localhost:8080` |
-| API | `http://localhost:8000` |
-| Interactive API documentation | `http://localhost:8000/docs` |
-| API health check | `http://localhost:8000/api/v1/health` |
-
-Services are bound to the local host by default.
-
-## 8. Using RobotSim Studio
-
-RobotSim Studio provides an interactive environment for operating and inspecting the simulated robot.
-
-Available functionality includes:
-
-- Orbiting, panning and zooming the simulation camera.
-- Starting, pausing and resetting the simulation.
-- Adjusting simulation speed.
-- Controlling individual robot joints.
-- Monitoring joint positions, velocities and actuator forces.
-- Inspecting robot metadata.
-- Cartesian target manipulation.
-- Forward and inverse kinematics.
-- Opening and closing Baxter's grippers.
-- Managing external controller sessions.
-- Recording simulation telemetry.
-- Managing workspace configurations.
-
-Some functionality remains under active development.
-
-## 9. Robot Configurations
-
-The default configuration is:
-
-```text
-configs/baxter.yaml
-```
-
-To launch a different simulation configuration:
+| Unified Studio | http://localhost:8081 |
+| Simulator API documentation | http://localhost:8001/docs |
+| Simulator health | http://localhost:8001/api/v1/health |
+| Simulator UDP | 127.0.0.1:5551 |
 
 ```bash
-ROBOTSIM_CONFIG=configs/multi_robot.yaml ./start.sh
+./start.sh      # Normal subsequent startup
+./status.sh     # Container status
+./logs.sh       # Follow logs; Ctrl+C exits the log viewer
+./stop.sh       # Stop this project's services, including emulator if running
 ```
 
-To return to Baxter:
+For normal first use, open Studio, select Baxter in the Scene Explorer, and
+use the Control or Cartesian tabs. Start/resume the simulation if paused.
+
+## Run Studio and Rerun together
+
+Keep Studio running, then in another terminal at the repository root:
 
 ```bash
-./start.sh
+./tools/rerun/install.sh  # Once; rerun after requirements change
+./tools/rerun/run.sh
 ```
 
-Additional robot models and environments can be configured through YAML files and MuJoCo XML assets.
-
-## 10. External Controller Development
-
-RobotSim supports external applications through its communication API and Python SDK.
-
-External applications can access robot capabilities, retrieve simulation states, submit control commands and perform kinematic calculations.
-
-### Check API availability
+Control Baxter in Studio and inspect its geometry and telemetry in Rerun.
+Select the `sim_time` timeline. The bridge supplies a large 3D view and grouped
+position, velocity, force and control plots. Plot axes have adjustable fixed
+ranges so tiny near-zero solver noise is not magnified; raw values are preserved.
+The optional ROS emulator is not required for this bridge.
 
 ```bash
-curl http://localhost:8000/api/v1/health
+# Change the API address if you customized its port:
+./tools/rerun/run.sh --url http://localhost:8001
+
+# Adjust the display range without rounding recorded data:
+./tools/rerun/run.sh --velocity-range 0.01 --force-range 10
+
+# Record instead of launching the live viewer:
+mkdir -p recordings
+./tools/rerun/run.sh --save recordings/baxter-session.rrd
 ```
 
-### Retrieve Baxter information
+Press Ctrl+C to stop recording, then replay:
 
 ```bash
-curl http://localhost:8000/api/v1/robots/baxter
+./tools/rerun/.venv/bin/rerun recordings/baxter-session.rrd
 ```
 
-### Retrieve Baxter state
+Restart the bridge after resetting the simulator or changing its scene. Stop
+the bridge with Ctrl+C, close the Viewer, and run `./stop.sh` to finish.
+See [bridge details](tools/rerun/README.md).
+
+## Pull and apply updates
+
+Commit or stash your own source changes before pulling. Then:
 
 ```bash
-curl http://localhost:8000/api/v1/robots/baxter/state
+git pull --ff-only
+./install.sh
+./tools/rerun/install.sh  # If using Rerun
 ```
 
-### Retrieve semantic robot capabilities
+Stop a running Rerun bridge before updating and restart it afterwards.
+`./install.sh` rebuilds changed images, refreshes the existing Studio dependency
+volume and recreates changed services. It preserves `.env` and Docker profile
+volumes. Recreated simulator containers lose their current simulation state.
+A plain `./start.sh` does not rebuild source image dependencies after a pull.
+
+## Configuration
+
+`.env.example` is tracked; `.env` is local and ignored. To customize ports before
+first startup:
 
 ```bash
-curl http://localhost:8000/api/v1/robots/baxter/interface
+cp .env.example .env
+# Edit .env, then run ./install.sh or ./start.sh.
 ```
 
-### Retrieve left-arm state
+Keep an existing `.env` when pulling; compare it with `.env.example` for new
+settings. Defaults are Studio 8081, API 8001, UDP 5551, and `configs/baxter.yaml`.
+All published ports bind to localhost. The Compose project name remains
+`baxter-connect-v060` for compatibility with the supplied portable image names.
+Use `./scripts/compose.sh` for Compose operations so optional overrides and the
+project name remain consistent. Two clones using this name share the same
+Compose deployment; they are not isolated instances.
+
+## Optional lightweight ROS emulator
+
+The emulator is separate from the MuJoCo robot in Studio and is disabled by
+default. Start its services explicitly:
 
 ```bash
-curl \
-    http://localhost:8000/api/v1/robots/baxter/interface/groups/left_arm/state
+BAXTER_EMULATOR=1 ./scripts/compose.sh up -d
 ```
 
-### Interactive API documentation
+The first launch downloads `ros:noetic-ros-core`. Open the Emulator panel in
+Studio. Feedback should connect at approximately 20 Hz. Motion remains disabled
+until you click Arm; targets expire after five seconds. Starting this emulator
+does not make it drive the MuJoCo robot.
 
-The FastAPI documentation provides the available endpoints, request schemas and response formats.
-
-```text
-http://localhost:8000/docs
-```
-
-### Python SDK
-
-The SDK source is located at:
-
-```text
-src/robotsim/sdk/
-```
-
-External controller examples are located at:
-
-```text
-examples/external_controllers/
-```
-
-External controllers should use the controller ownership and heartbeat mechanisms to avoid conflicting commands.
-
-## 11. Project Structure
-
-```text
-RobotSim/
-├── assets/
-│   ├── robots/
-│   ├── objects/
-│   └── environments/
-├── benchmarks/
-├── configs/
-│   └── robot_profiles/
-├── controllers/
-├── docker/
-├── docs/
-├── examples/
-│   └── external_controllers/
-├── experiments/
-├── recordings/
-├── scenes/
-├── scripts/
-├── src/
-│   └── robotsim/
-│       ├── api/
-│       ├── communication/
-│       ├── configuration/
-│       ├── core/
-│       ├── diagnostics/
-│       ├── entities/
-│       ├── physics/
-│       ├── rendering/
-│       ├── robots/
-│       ├── scenes/
-│       └── sdk/
-├── studio/
-├── tests/
-├── compose.yaml
-├── pyproject.toml
-├── start.sh
-├── stop.sh
-└── README.md
-```
-
-## 12. Docker Management
-
-Run the following commands from the RobotSim project directory.
-
-| Operation | Command |
-|---|---|
-| Start RobotSim | `./start.sh` |
-| Stop RobotSim | `./stop.sh` |
-| Start containers | `docker compose up -d` |
-| Stop containers | `docker compose stop` |
-| Container status | `docker compose ps` |
-| View logs | `docker compose logs -f` |
-| Restart simulator | `docker compose restart simulator` |
-| Restart Studio | `docker compose restart studio` |
-| Rebuild images | `docker compose build` |
-| Rebuild and restart | `docker compose up -d --build` |
-| Remove containers | `docker compose down` |
-| Simulator terminal | `docker compose exec simulator bash` |
-| Studio terminal | `docker compose exec studio sh` |
-
-## 13. Development and Testing
-
-### Python regression tests
+If the panel reports a name resolution error for `bridge`, check that the
+optional services are running:
 
 ```bash
-docker compose exec -T simulator \
-    python -m pytest -q
+BAXTER_EMULATOR=1 ./scripts/compose.sh ps -a
+BAXTER_EMULATOR=1 ./scripts/compose.sh logs --tail=100 master virtual-baxter bridge
 ```
 
-### Python compilation check
+`BAXTER_EMULATOR=1 ./start.sh` starts Studio and the emulator together. The
+optional host networking agent and port-profile tools are described in the
+[supplied distribution documentation](docs/Baxter-Connect-distribution-README.md).
+Its version heading and older port examples are historical; use the ports above.
+
+## Troubleshooting
 
 ```bash
-docker compose exec -T simulator \
-    python -m compileall -q src/robotsim
+./status.sh
+./scripts/compose.sh logs --tail=100 simulator studio web
+curl -f http://localhost:8001/api/v1/health
 ```
 
-### Frontend compilation
+If ports are occupied, change `.env`. If Docker reports permission denied,
+ensure your Docker service and user access are configured. Re-run `./install.sh`
+after dependency changes or if Studio reports missing packages. API clients
+must use port 8001, not the old standalone RobotSim port 8000.
+
+## Validation
 
 ```bash
-docker compose exec -T studio npm run build
+python3 -m unittest discover -s tests -v
+./scripts/compose.sh config --quiet
+./scripts/compose.sh exec -T simulator python -m pytest -q
+./scripts/compose.sh exec -T studio npm run build
 ```
 
-### Validate Docker configuration
+Integration validation previously passed 8 connectivity tests and 931 simulator
+tests, plus the Studio build and live endpoints. See
+[validation details](docs/INTEGRATION-VALIDATION.md). The root `TEST-RESULTS.txt`
+and `UNIFIED-UI-README.md` are historical reports from the supplied release.
+
+## Repository and distribution files
+
+- `RobotSim/`: simulator source, Studio, configs, tests and robot assets.
+- `web/`, `networking/`: settings gateway and optional host networking tools.
+- `bridge/`, `robot/`: optional lightweight ROS emulator.
+- `tools/rerun/`: maintained Rerun bridge and repo-local launchers.
+- `docs/`: preserved upstream instructions and integration reports.
+
+Local environments, node_modules, generated builds, recordings and the
+extracted portable folder are ignored. Robot assets and lockfiles are included.
+The original RobotSim archives remain tracked for reference (the full archive
+is about 46 MB); cloning does not require Git LFS. For a small initial checkout,
+use `git clone --depth 1 https://github.com/MinhBao19/Clanka.git`.
+
+When uploading these local changes, include the new application directories
+and `.env.example`, not only the README. Inspect `git status`, then commit and
+push the source:
 
 ```bash
-docker compose config --quiet
+git add .
+git diff --cached --stat
+git commit -m "Integrate Baxter Connect and repo-local Rerun setup"
+git push
 ```
 
-### Latest validation results
+The clone instructions above assume these changes have been pushed to the
+remote's default branch. For a feature branch, clone it with `git clone -b
+BRANCH https://github.com/MinhBao19/Clanka.git` instead.
 
-| Test | Result |
-|---|---|
-| Python regression suite | 931 passed |
-| Python regression warnings | 1 |
-| TypeScript compilation | Passed |
-| Vite production build | Passed |
-| npm security audit | 0 vulnerabilities reported |
-
-These results represent the validated Baxter integration baseline before the startup automation update.
-
-## 14. Troubleshooting
-
-### Docker is unavailable
-
-Check the Docker service:
+An optional portable installation can use separately obtained release images:
 
 ```bash
-sudo systemctl status docker
+./install.sh --portable /path/to/extracted/Baxter-Connect-portable-package
 ```
 
-Start Docker if necessary:
-
-```bash
-sudo systemctl start docker
-```
-
-### Studio does not open automatically
-
-Open the following address manually:
-
-```text
-http://localhost:8080
-```
-
-Check container status:
-
-```bash
-docker compose ps
-```
-
-### API server is unavailable
-
-Inspect simulator logs:
-
-```bash
-docker compose logs --tail=100 simulator
-```
-
-Restart the simulator:
-
-```bash
-docker compose restart simulator
-```
-
-### Studio cannot connect to the simulator
-
-Check API availability:
-
-```bash
-curl http://localhost:8000/api/v1/health
-```
-
-Inspect Studio logs:
-
-```bash
-docker compose logs --tail=100 studio
-```
-
-### Frontend dependencies are missing
-
-Install the dependencies inside the Studio container:
-
-```bash
-docker compose exec -T studio npm ci
-```
-
-Restart Studio:
-
-```bash
-docker compose restart studio
-```
-
-### Permission denied when installing frontend dependencies on the host
-
-Stop Studio:
-
-```bash
-docker compose stop studio
-```
-
-Restore ownership of the host Studio directory:
-
-```bash
-sudo chown -R "$(id -u):$(id -g)" studio
-```
-
-Reinstall the frontend dependencies:
-
-```bash
-cd studio
-rm -rf node_modules
-npm ci
-npm run build
-cd ..
-```
-
-Do not delete `package-lock.json` or install npm dependencies using sudo.
-
-### Port already in use
-
-Inspect occupied ports:
-
-```bash
-ss -ltnp | grep -E ':8000|:8080'
-ss -lunp | grep ':5550'
-```
-
-Identify the conflicting application before stopping it or changing the RobotSim port configuration.
-
-### Rebuild the environment
-
-```bash
-docker compose down
-docker compose build
-./start.sh
-```
-
-Avoid deleting Docker volumes unless necessary, as this may remove persistent container data.
-
-## 15. Current Development Status
-
-RobotSim is currently an alpha-stage research and development platform.
-
-### Implemented
-
-- Simulation engine.
-- MuJoCo physics integration.
-- Multi-robot scene support.
-- Interactive web interface.
-- Joint control and monitoring.
-- Forward kinematics.
-- Jacobian computation.
-- Inverse kinematics.
-- External controller communication.
-- Semantic robot abstraction.
-- Baxter robot integration.
-- Reconstructed Baxter visual meshes.
-- Functional mechanical grippers.
-- Automated service startup configuration.
-
-### Under development
-
-- Physical grasping validation.
-- Manipulation environments.
-- Object management.
-- Contact and force visualisation.
-- Simulated RGB and depth cameras.
-- Collision-aware motion planning.
-- Advanced dynamics controllers.
-- Coordinated dual-arm manipulation.
-- Learning-based controllers.
-- AI-driven autonomous task execution.
-
-## 16. Safety and Limitations
-
-RobotSim is intended for simulation, research and controller development.
-
-Successful execution in simulation does not guarantee safe or equivalent execution on a physical robot.
-
-The Baxter model currently uses approximate actuator parameters, gravity compensation, simplified collision geometry and provisional gripper dynamics.
-
-Physical grasping reliability, comprehensive self-collision safety and hardware-equivalent dynamics have not yet been fully validated.
-
-External communication interfaces are intended for trusted local development environments. Do not expose the API or controller ports directly to untrusted networks.
-
-Controllers developed using RobotSim must undergo independent hardware safety validation before deployment on a physical robot.
-
-## 17. Distribution
-
-RobotSim is distributed in two archive formats.
-
-| Archive | Purpose |
-|---|---|
-| `RobotSim_v0.4.0-alpha.2_full.tar.gz` | Complete runnable project, including robot assets |
-| `RobotSim_v0.4.0-alpha.2_source.tar.gz` | Lightweight source archive for software development and architecture review |
-| `RobotSim_v0.4.0-alpha.2_checksums.txt` | Distribution integrity verification |
-
-Verify archive integrity:
-
-```bash
-sha256sum -c RobotSim_v0.4.0-alpha.2_checksums.txt
-```
-
-The source-only archive does not include the robot assets required for a complete simulation.
-
-The full distribution contains the project source and assets but does not include prebuilt Docker images. Internet access is therefore required for the initial Docker build.
-
-## 18. Related Projects
-
-RobotSim is designed to operate independently of other robotic software projects.
-
-- **RobotSim:** Physics simulation and virtual robot development.
-- **BaxterInterface:** External control, perception, reasoning and AI integration.
-- **Baxter-Reborn:** Physical Baxter hardware infrastructure and existing research controllers.
-
-Communication between these projects should occur through defined interfaces rather than direct dependencies on simulator internals.
-
-## 19. Third-Party Software
-
-RobotSim incorporates third-party software and robot description assets, including MuJoCo, React, Three.js, FastAPI and Baxter robot descriptions.
-
-Third-party components remain subject to their respective licences. Original copyright and licence notices should be retained when redistributing the project.
-
----
-
-**RobotSim — Robotics Simulation and Controller Development Platform**
+The package must contain `SHA256SUMS.txt`, `images.txt` and
+`docker-images.tar.gz`. This path verifies checksums and loads images before
+startup. The Git clone does not include those prebuilt images.
+
+Third-party notices and robot-asset licenses remain in `RobotSim/assets/`.
+The original RobotSim instructions are preserved in
+[docs/RobotSim-v0.4.0-alpha.2-README.md](docs/RobotSim-v0.4.0-alpha.2-README.md).

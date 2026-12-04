@@ -1,0 +1,41 @@
+simulation:
+  name: "RobotSim"
+  mode: "realtime"
+  timestep: 0.002
+  realtime_factor: 1.0
+  max_steps: null
+  random_seed: 42
+  start_paused: false
+
+physics:
+  backend: "mujoco"
+  gravity: [0.0, 0.0, -9.81]
+  integrator: "implicitfast"
+  solver: "newton"
+  solver_iterations: 100
+  solver_tolerance: 1.0e-8
+
+robot:
+  name: "universal_robots_ur5e"
+  model_path: "assets/robots/universal_robots_ur5e/scene.xml"
+  model_format: "mjcf"
+  initial_keyframe: "home"
+
+rendering:
+  enabled: false
+  backend: "egl"
+  width: 1280
+  height: 720
+  fps: 60
+
+control:
+  frequency: 500
+  default_mode: "position"
+
+telemetry:
+  enabled: true
+  frequency: 20
+
+logging:
+  level: "INFO"
+  format: "%(asctime)s | %(levelname)s | %(name)s | %(message)s"

@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+.venv/
+
+# Environment
+.env
+
+# Generated simulation data
+recordings/*
+experiments/*
+!recordings/.gitkeep
+!experiments/.gitkeep
+
+# Frontend
+node_modules/
+studio/dist/
+
+# IDE
+.vscode/
+.idea/
+
+# Temporary files
+*.log
+*.tmp
+
+# RobotSim Studio
+
+studio/node_modules/
+studio/dist/
+studio/.vite/
+studio/coverage/
+studio/*.local

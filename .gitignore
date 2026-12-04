@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+node_modules/
+dist/
+*.egg-info/
+.env.previous
+.env.next
+.env
+.env.*
+!.env.example
+.ruff_cache/
+.coverage
+htmlcov/
+*.log
+*.rrd
+*.rrbl
+/recordings/
+.DS_Store
+.idea/
+# Retain the imported release locally without tracking a duplicate application.
+/Baxter-Connect-v0.6.1-Portable-20261204-153649-20261204T045003Z-1-001/

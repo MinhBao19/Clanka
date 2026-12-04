@@ -1,0 +1,78 @@
+simulation:
+  name: "RobotSim"
+  mode: "realtime"
+  timestep: 0.002
+  realtime_factor: 1.0
+  max_steps: null
+  random_seed: 42
+  start_paused: false
+
+physics:
+  backend: "mujoco"
+  gravity: [0.0, 0.0, -9.81]
+  integrator: "implicitfast"
+  solver: "newton"
+  solver_iterations: 100
+  solver_tolerance: 1.0e-8
+
+scene:
+  name: "multi_robot_workspace"
+
+  robots:
+    - name: "panda_1"
+      model_path: "assets/robots/franka_emika_panda/panda.xml"
+      model_format: "mjcf"
+      initial_keyframe: "home"
+      position: [0.0, -1.5, 0.0]
+      orientation: [0.0, 0.0, 0.0, 1.0]
+
+    - name: "panda_2"
+      model_path: "assets/robots/franka_emika_panda/panda.xml"
+      model_format: "mjcf"
+      initial_keyframe: "home"
+      position: [0.0, 1.5, 0.0]
+      orientation: [0.0, 0.0, 0.0, 1.0]
+
+    - name: "ur5e_1"
+      model_path: "assets/robots/universal_robots_ur5e/ur5e.xml"
+      model_format: "mjcf"
+      initial_keyframe: "home"
+      position: [2.0, 0.0, 0.0]
+      orientation: [0.0, 0.0, 0.0, 1.0]
+
+  objects:
+    - name: "cube_1"
+      type: "box"
+      size: [0.1, 0.1, 0.1]
+      mass: 0.1
+      dynamic: true
+      position: [-1.0, 0.0, 0.5]
+      orientation: [0.0, 0.0, 0.0, 1.0]
+      color: [0.9, 0.2, 0.1, 1.0]
+      friction: [1.0, 0.005, 0.0001]
+
+  environment:
+    floor: true
+    floor_size: [5.0, 5.0]
+    floor_color: [0.25, 0.30, 0.35, 1.0]
+    floor_friction: [1.0, 0.005, 0.0001]
+    lighting: true
+
+rendering:
+  enabled: false
+  backend: "egl"
+  width: 1280
+  height: 720
+  fps: 60
+
+control:
+  frequency: 500
+  default_mode: "position"
+
+telemetry:
+  enabled: true
+  frequency: 20
+
+logging:
+  level: "INFO"
+  format: "%(asctime)s | %(levelname)s | %(name)s | %(message)s"

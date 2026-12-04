@@ -1,0 +1,17 @@
+test_default_route_protection (test_configuration.Agent.test_default_route_protection) ... ok
+test_failed_route_rolls_back (test_configuration.Agent.test_failed_route_rolls_back) ... ok
+test_overlap_protection (test_configuration.Agent.test_overlap_protection) ... ok
+test_readonly_reject (test_configuration.Agent.test_readonly_reject) ... ok
+test_transaction_and_rollback (test_configuration.Agent.test_transaction_and_rollback) ... ok
+test_persistence (test_configuration.Config.test_persistence) ... ok
+test_ports (test_configuration.Config.test_ports) ... ok
+test_reject (test_configuration.Config.test_reject) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.005s
+
+OK
+Upstream unchanged files: 412 ; modified: ['studio/vite.config.ts', 'studio/src/components/Toolbar.tsx']
+Compose YAML and default services: PASS
+Gateway HTTP smoke: PASS (ephemeral port; settings, profiles read/write, JS, emulator page). Initial fixed-port test blocked by occupied 8080.
+Docker runtime, frontend build, MuJoCo and upstream regression suite: NOT RUN

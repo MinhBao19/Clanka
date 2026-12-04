@@ -1,0 +1,3 @@
+# Unified UI patch for v0.6.0
+Extract over the existing project root. Only five Studio files are replaced/added. Existing .env, simulator, models, gateway and profiles remain unchanged. Restart studio with ./scripts/compose.sh restart studio. For a full frontend typecheck run ./scripts/compose.sh exec studio npm run typecheck. Legacy /settings and /emulator URLs open the corresponding native panel. Optional emulator and host agent still require their existing opt-in startup flags. No physical motion implementation.
+Validation: TSX parser only; full frontend build and live browser not tested in this environment.

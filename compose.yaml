@@ -1,0 +1,110 @@
+name: baxter-connect-v060
+services:
+  simulator:
+    build:
+      context: ./RobotSim
+      dockerfile: docker/simulator.Dockerfile
+    working_dir: /workspace
+    volumes:
+    - ./RobotSim/src:/workspace/src
+    - ./RobotSim/configs:/workspace/configs
+    - ./RobotSim/assets:/workspace/assets:ro
+    - ./RobotSim/scenes:/workspace/scenes
+    - ./RobotSim/controllers:/workspace/controllers
+    - ./RobotSim/examples:/workspace/examples
+    - ./RobotSim/scripts:/workspace/scripts
+    - ./RobotSim/benchmarks:/workspace/benchmarks
+    - ./RobotSim/tests:/workspace/tests
+    - ./RobotSim/recordings:/workspace/recordings
+    - ./RobotSim/experiments:/workspace/experiments
+    environment:
+      PYTHONUNBUFFERED: '1'
+      MUJOCO_GL: egl
+      ROBOTSIM_UDP_PORT: '5550'
+    stdin_open: true
+    tty: true
+    restart: 'no'
+    command:
+    - python
+    - -m
+    - robotsim.api.server
+    - --config
+    - ${ROBOTSIM_CONFIG:-configs/baxter.yaml}
+    - --host
+    - 0.0.0.0
+    - --port
+    - '8000'
+    - --origin
+    - http://localhost:${WEB_PORT:-8081}
+    - --origin
+    - http://127.0.0.1:${WEB_PORT:-8081}
+    - --autostart
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health',
+        timeout=3)
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+    ports:
+    - 127.0.0.1:${ROBOTSIM_API_PORT:-8001}:8000
+    - 127.0.0.1:${ROBOTSIM_UDP_HOST_PORT:-5551}:5550/udp
+  studio:
+    build:
+      context: ./RobotSim
+      dockerfile: docker/studio.Dockerfile
+    working_dir: /workspace/studio
+    volumes:
+    - ./RobotSim/studio:/workspace/studio
+    - studio_node_modules:/workspace/studio/node_modules
+    ports:
+    - 127.0.0.1:${WEB_PORT:-8081}:8080
+    depends_on:
+      simulator:
+        condition: service_healthy
+      web:
+        condition: service_started
+    restart: 'no'
+    stdin_open: true
+    tty: true
+    command: npm run dev
+  web:
+    build: ./web
+    volumes:
+    - profiles:/data
+  master:
+    image: ros:noetic-ros-core
+    command: roscore
+    environment:
+      ROS_HOSTNAME: master
+    profiles:
+    - emulator
+  virtual-baxter:
+    image: ros:noetic-ros-core
+    command: python3 /app/robot.py
+    environment:
+      ROS_MASTER_URI: http://master:11311
+      ROS_HOSTNAME: virtual-baxter
+    volumes:
+    - ./robot:/app:ro
+    restart: on-failure
+    profiles:
+    - emulator
+  bridge:
+    image: ros:noetic-ros-core
+    command: python3 /app/bridge.py
+    environment:
+      ROS_MASTER_URI: http://master:11311
+      ROS_HOSTNAME: bridge
+    volumes:
+    - ./bridge:/app:ro
+    restart: on-failure
+    profiles:
+    - emulator
+volumes:
+  studio_node_modules: {}
+  profiles: {}

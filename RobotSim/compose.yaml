@@ -1,0 +1,94 @@
+name: robotsim
+
+services:
+
+  simulator:
+
+    build:
+      context: .
+      dockerfile: docker/simulator.Dockerfile
+
+    container_name: robotsim-core
+
+    working_dir: /workspace
+
+    volumes:
+      - ./src:/workspace/src
+      - ./configs:/workspace/configs
+      - ./assets:/workspace/assets:ro
+      - ./scenes:/workspace/scenes
+      - ./controllers:/workspace/controllers
+      - ./examples:/workspace/examples
+      - ./scripts:/workspace/scripts
+      - ./benchmarks:/workspace/benchmarks
+      - ./tests:/workspace/tests
+      - ./recordings:/workspace/recordings
+      - ./experiments:/workspace/experiments
+
+    environment:
+      PYTHONUNBUFFERED: "1"
+      MUJOCO_GL: egl
+      ROBOTSIM_UDP_PORT: "5550"
+
+    stdin_open: true
+    tty: true
+
+    restart: unless-stopped
+
+    command:
+      - python
+      - -m
+      - robotsim.api.server
+      - --config
+      - ${ROBOTSIM_CONFIG:-configs/baxter.yaml}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --autostart
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+    ports:
+      - "127.0.0.1:${ROBOTSIM_API_PORT:-8000}:8000"
+      - "127.0.0.1:${ROBOTSIM_UDP_HOST_PORT:-5550}:5550/udp"
+
+  studio:
+
+    build:
+      context: .
+      dockerfile: docker/studio.Dockerfile
+
+    container_name: robotsim-studio
+
+    working_dir: /workspace/studio
+
+    volumes:
+      - ./studio:/workspace/studio
+      - studio_node_modules:/workspace/studio/node_modules
+
+    ports:
+      - "127.0.0.1:${ROBOTSIM_STUDIO_PORT:-8080}:8080"
+
+    depends_on:
+      simulator:
+        condition: service_healthy
+
+    restart: unless-stopped
+
+    stdin_open: true
+    tty: true
+
+    command: npm run dev
+
+volumes:
+  studio_node_modules:

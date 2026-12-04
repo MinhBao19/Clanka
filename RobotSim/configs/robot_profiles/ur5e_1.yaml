@@ -1,0 +1,13 @@
+architecture: manipulator
+end_effectors:
+  tool:
+    body: wrist_3_link
+    group: arm
+groups:
+  arm:
+  - shoulder_pan_joint
+  - shoulder_lift_joint
+  - elbow_joint
+  - wrist_1_joint
+  - wrist_2_joint
+  - wrist_3_joint

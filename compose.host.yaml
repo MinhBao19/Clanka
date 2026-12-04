@@ -1,0 +1,5 @@
+# Optional Linux host agent; default deployment never mounts host networking or Docker socket.
+services:
+  web:
+    volumes:
+      - /run/baxter-connect:/run/baxter-connect:ro
