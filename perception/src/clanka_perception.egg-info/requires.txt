@@ -1,0 +1,10 @@
+opencv-python
+numpy
+PyYAML
+
+[detection]
+ultralytics
+mediapipe
+
+[dev]
+pytest

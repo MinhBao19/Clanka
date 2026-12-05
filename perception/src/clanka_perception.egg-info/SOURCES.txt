@@ -1,0 +1,9 @@
+README.md
+pyproject.toml
+src/clanka_perception/__init__.py
+src/clanka_perception/camera.py
+src/clanka_perception.egg-info/PKG-INFO
+src/clanka_perception.egg-info/SOURCES.txt
+src/clanka_perception.egg-info/dependency_links.txt
+src/clanka_perception.egg-info/requires.txt
+src/clanka_perception.egg-info/top_level.txt

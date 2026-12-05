@@ -1,0 +1,13 @@
+Metadata-Version: 2.4
+Name: clanka-perception
+Version: 0.1.0
+Summary: Environmental perception for the Clanka robotics project
+Requires-Python: >=3.13
+Requires-Dist: opencv-python
+Requires-Dist: numpy
+Requires-Dist: PyYAML
+Provides-Extra: detection
+Requires-Dist: ultralytics; extra == "detection"
+Requires-Dist: mediapipe; extra == "detection"
+Provides-Extra: dev
+Requires-Dist: pytest; extra == "dev"
