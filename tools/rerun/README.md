@@ -62,6 +62,20 @@ guests that expose VirGL without Vulkan support. On this configuration the
 launcher enables Mesa's float color-buffer extension so Rerun can use the
 accelerated adapter. Set `WGPU_BACKEND=vulkan` to select Vulkan explicitly.
 
+## Codex MCP
+
+With Codex and the Rerun CLI installed, register the shared viewer from the
+repository root.
+
+```bash
+./tools/rerun/setup-mcp.sh
+```
+
+The script installs or updates the `rerun` entry in your local Codex MCP
+configuration. On a fresh Codex session, the server connects to the existing
+viewer at `http://127.0.0.1:9877`. Start or reuse that viewer with
+`./tools/rerun/view.sh --ensure` if it is closed.
+
 ## Latency changes
 
 Pose reads use the binary snapshot API at 30 Hz, independently of 10 Hz joint
