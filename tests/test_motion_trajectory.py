@@ -23,6 +23,7 @@ def test_real_baxter_model_compiles_a_pour_with_recorded_wrist_and_ik(scene, rob
     plan = plan_request(scene, "Pour the can into the glass.", "offline")
     trajectory = compile_trajectory(plan, scene, robot, sample_hz=20)
     samples = trajectory["samples"]
+    assert trajectory["command_segments"] == [{"action_index": 0, "command": plan["command"]}]
     assert trajectory["final_held_object_id"] is None
     np.testing.assert_allclose(np.diff([s["time_s"] for s in samples]), 0.05)
     assert list(dict.fromkeys(s["action_index"] for s in samples[1:])) == list(range(len(plan["actions"])))
@@ -57,7 +58,9 @@ def test_real_baxter_model_compiles_a_pour_with_recorded_wrist_and_ik(scene, rob
 
 def test_drop_releases_object_at_the_requested_pose(scene, robot):
     action_plan = plan_request(scene, "Put the glass into the bin.", "offline")
-    trajectory = compile_trajectory(action_plan["actions"], scene, robot, sample_hz=12)
+    trajectory = compile_trajectory(
+        action_plan["actions"], scene, robot, sample_hz=12, command=action_plan["command"],
+    )
     end = trajectory["samples"][-1]
     assert end["action"] == "release"
     assert end["object_poses"]["glass_1"] == action_plan["actions"][-1]["target_transform"]

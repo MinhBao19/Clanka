@@ -64,6 +64,33 @@ def _actions(plan):
     return plan
 
 
+def _command_segments(plan, count, command):
+    segments = plan.get("command_segments") if isinstance(plan, dict) else None
+    if command is not None and segments is not None:
+        raise ValueError("--command cannot replace a plan's command_segments")
+    if segments is None:
+        if command is None and isinstance(plan, dict):
+            command = plan.get("command")
+        if command is None:
+            return []
+        segments = [{"action_index": 0, "command": command}]
+    if not isinstance(segments, list) or not segments:
+        raise ValueError("command_segments must be a nonempty list")
+    previous = -1
+    cleaned = []
+    for segment in segments:
+        index = segment.get("action_index") if isinstance(segment, dict) else None
+        label = segment.get("command") if isinstance(segment, dict) else None
+        if (type(index) is not int or not previous < index < max(count, 1)
+                or (not cleaned and index != 0)):
+            raise ValueError("command_segments must start at action 0 and have ascending action indexes")
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("each command segment needs a nonempty command")
+        cleaned.append({"action_index": index, "command": label.strip()})
+        previous = index
+    return cleaned
+
+
 def _tool_grasp(profile, arm, tag):
     yaw = profile["grasp_yaw_deg"][arm]
     grasp = np.eye(4)
@@ -124,7 +151,7 @@ def _segments(previous, end, start_tool, target, opening, end_opening, ticks, ra
                opening + fraction*(end_opening - opening))
 
 
-def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, profile=None):
+def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, profile=None, command=None):
     """Plan in the Baxter base frame and return positions and velocities per arm.
 
     Tool constraints and recorded joint locks are solved at each keyframe.
@@ -135,6 +162,7 @@ def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, pr
     profile = json.loads(KEYFRAMES.read_text()) if profile is None else profile
     base, objects = _scene(scene)
     actions = _actions(plan)
+    commands = _command_segments(plan, len(actions), command)
     tags = {item["object_id"]: item["tag"] for item in scene["objects"]}
     arm = model.arm
     joint_names = model.joint_names_by_arm
@@ -240,6 +268,7 @@ def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, pr
         "active_arm": arm,
         "joint_names": {side: list(joint_names[side]) for side in SIDES},
         "sample_hz": sample_hz,
+        "command_segments": commands,
         "final_held_object_id": held,
         "samples": samples,
         "keyframes": knot_rows,

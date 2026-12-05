@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("rerun")
 
-from motion.rerun_export import export_rerun
+from motion.rerun_export import _states, export_rerun
 
 
 class FakeBaxter:
@@ -44,7 +44,10 @@ def test_rerun_writes_columnar_trajectory_and_blueprint(tmp_path):
             "object_poses": {"bin/1": np.eye(4).tolist()},
             "locked_joints_rad": {"left_w2": 0.2} if i > 0 else {},
         })
-    plan = {"frame_id": "base", "active_arm": "left", "joint_names": names, "samples": samples}
+    plan = {
+        "frame_id": "base", "active_arm": "left", "joint_names": names, "samples": samples,
+        "command_segments": [{"action_index": 0, "command": "Pick up the bin."}],
+    }
     scene = {"objects": [{"object_id": "bin/1", "tag": "bin", "transform": np.eye(4).tolist()}]}
     model = FakeBaxter()
     recording = tmp_path / "motion.rrd"
@@ -70,5 +73,47 @@ def test_rerun_writes_columnar_trajectory_and_blueprint(tmp_path):
         for label in (
             "/world/bodies/left_gripper_tcp", "/world/objects/bin",
             "/telemetry/baxter/left/positions", "/telemetry/tool/position_error_m", "/events/actions",
+            "/events/timeline/01_input_command", "/events/timeline/02_action_step",
+            "/events/timeline/03_motion_phase",
         ):
             assert label in result.stdout
+        layout = subprocess.run(
+            [str(viewer), "rrd", "print", "-v", str(blueprint)],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        assert layout.count("@ScalarAxis:range") == layout.count("@ScalarAxis:zoom_lock") == 8
+
+
+def test_state_lanes_change_at_command_action_and_phase_boundaries():
+    logged = {}
+
+    class Recording:
+        def send_columns(self, path, *, indexes, columns, strict):
+            times = indexes[0].as_arrow_array().cast("int64").to_pylist()
+            values = next(iter(columns)).as_arrow_array().to_pylist()
+            logged[path] = [(time, value[0]) for time, value in zip(times, values)]
+
+    def sample(t, index, action, phase, target=None):
+        return {"time_s": t, "action_index": index, "action": action, "phase": phase,
+                "object_id": "glass" if index >= 0 else None, "target_id": target}
+
+    samples = [
+        sample(0, -1, "initial", "home"),
+        sample(0.1, 0, "pick_up", "approach"),
+        sample(0.2, 0, "pick_up", "approach"),
+        sample(0.3, 0, "pick_up", "close"),
+        sample(0.4, 1, "move_to", "arrive", "bin"),
+    ]
+    _states(Recording(), samples, [
+        {"action_index": 0, "command": "Pick up the glass."},
+        {"action_index": 1, "command": "Move the glass to the bin."},
+    ])
+    assert logged["events/timeline/01_input_command"] == [
+        (0, "Pick up the glass."), (400_000_000, "Move the glass to the bin."),
+    ]
+    assert logged["events/timeline/02_action_step"] == [
+        (0, "Ready"), (100_000_000, "1. Pick up glass"), (400_000_000, "2. Move to glass → bin"),
+    ]
+    assert logged["events/timeline/03_motion_phase"] == [
+        (0, "Home"), (100_000_000, "Approach"), (300_000_000, "Close"), (400_000_000, "Arrive"),
+    ]

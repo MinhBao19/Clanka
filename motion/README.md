@@ -60,6 +60,17 @@ action events. The exporter sends timeline samples in column batches using
 `send_columns`. Use `--connect rerun+http://127.0.0.1:9876/proxy` to also send
 the recording and blueprint to a running Rerun viewer.
 
+The **Command and action timeline** shows the input command, action step, and
+motion phase as separate tracks on `sim_time`. Reasoning output includes the
+original command. For a bare action array, pass `--command "…"`. A combined
+plan can supply `command_segments` with entries such as
+`{"action_index": 0, "command": "Pour the bottle into the glass."}` to mark
+where each command starts in its zero-based action array.
+
+Every telemetry plot has a fixed, locked vertical axis. Joint plots use the
+Baxter limits, grippers use their normalized range, and tool error and plan
+plots get a range computed once from the full recording.
+
 This is kinematic simulation. The built-in clips are representative keyframes,
 and attached props are replayed using the tool pose. Calibration, collision
 clearance, contact dynamics and tracking on physical Baxter still require

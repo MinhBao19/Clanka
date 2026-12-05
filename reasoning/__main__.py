@@ -46,6 +46,7 @@ def plan_request(scene, command, mode) -> dict:
     else:
         raise ValueError("mode must be offline or jev")
     result = plan(scene, command, choose)
+    result["command"] = command.strip()
     result["mode"] = mode
     return result
 

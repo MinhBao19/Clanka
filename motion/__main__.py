@@ -13,6 +13,7 @@ from .trajectory import compile_trajectory
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--actions", required=True, type=Path, help="reasoning JSON plan or action array")
+    parser.add_argument("--command", help="input command to use with a bare action array")
     parser.add_argument("--scene", required=True, type=Path, help="tagged scene with 4×4 object transforms")
     parser.add_argument("--output", required=True, type=Path, help="sampled joint trajectory JSON path")
     parser.add_argument("--arm", choices=("left", "right"), default="right")
@@ -34,7 +35,9 @@ def main(argv=None) -> int:
         scene = json.loads(args.scene.read_text())
         profile = json.loads(args.keyframes.read_text()) if args.keyframes else None
         model = BaxterKinematics(args.arm)
-        trajectory = compile_trajectory(plan, scene, model, sample_hz=args.sample_hz, profile=profile)
+        trajectory = compile_trajectory(
+            plan, scene, model, sample_hz=args.sample_hz, profile=profile, command=args.command,
+        )
         export_rerun(trajectory, scene, model, recording, blueprint, args.connect)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(trajectory, allow_nan=False, separators=(",", ":")) + "\n")

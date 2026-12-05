@@ -17,26 +17,64 @@ ARM_PALETTE = [(91, 155, 241), (250, 156, 76), (85, 202, 168), (194, 129, 238),
                (239, 103, 123), (223, 203, 81), (131, 191, 87)]
 
 
-def _blueprint():
-    def plot(title, content):
-        return rrb.TimeSeriesView(name=title, origin="/telemetry", contents=content)
+def _tool_errors(samples):
+    target = np.asarray([sample["tool_target"] for sample in samples])
+    achieved = np.asarray([sample["tool_pose"] for sample in samples])
+    distance = np.linalg.norm(target[:, :3, 3] - achieved[:, :3, 3], axis=1)
+    rotation_delta = target[:, :3, :3] @ achieved[:, :3, :3].transpose(0, 2, 1)
+    return distance, Rotation.from_matrix(rotation_delta).magnitude()
 
-    return rrb.Blueprint(
-        rrb.Horizontal(
-            rrb.Spatial3DView(name="Baxter digital twin", origin="/world"),
-            rrb.Vertical(
-                rrb.Tabs(
-                    plot("Left arm angles (rad)", "/telemetry/baxter/left/positions"),
-                    plot("Right arm angles (rad)", "/telemetry/baxter/right/positions"),
-                    plot("Joint velocities (rad/s)", "/telemetry/baxter/**/velocities"),
-                    plot("Gripper openings", "/telemetry/baxter/**/gripper_open"),
-                    plot("Tool errors", "/telemetry/tool/**"),
-                    plot("Action and keyframe constraints", ["/telemetry/plan/**", "/telemetry/locks/**"]),
-                ),
-                rrb.TextLogView(name="Actions and phases", origin="/events"),
-                row_shares=[3, 2],
+
+def _fixed_ranges(samples, model):
+    joint_peak = max(abs(angle) for sample in samples for arm in ARM_NAMES
+                     for angle in sample[arm]["positions_rad"])
+    velocity_peak = max(abs(rate) for sample in samples for arm in ARM_NAMES
+                        for rate in sample[arm]["velocities_rad_s"])
+    positions = 1.05 * max(1., joint_peak, np.max(np.abs(getattr(model, "limits", [0.]))))
+    velocities = 1.05 * max(1., velocity_peak, np.max(getattr(model, "velocity_limits", [0.])))
+    distance, rotation = _tool_errors(samples)
+    plan_peak = max(max(sample["action_index"], len(sample["locked_joints_rad"])) for sample in samples)
+    return {
+        "positions": (-positions, positions),
+        "velocities": (-velocities, velocities),
+        "gripper": (-0.05, 1.05),
+        "position_error": (0., 1.05 * max(0.004, float(distance.max()))),
+        "orientation_error": (0., 1.05 * max(0.06, float(rotation.max()))),
+        "plan": (-1.5, max(1.5, plan_peak + 0.5)),
+    }
+
+
+def _blueprint(active_arm, ranges):
+    def plot(title, content, scale):
+        return rrb.TimeSeriesView(
+            name=title, origin="/telemetry", contents=content,
+            axis_y=rrb.ScalarAxis(range=ranges[scale], zoom_lock=True),
+        )
+
+    arms = sorted(ARM_NAMES, key=lambda arm: arm != active_arm)
+    dashboard = rrb.Horizontal(
+        rrb.Spatial3DView(name="Baxter digital twin", origin="/world"),
+        rrb.Vertical(
+            rrb.Tabs(
+                *(plot(f"{arm.title()} arm angles (rad)", f"/telemetry/baxter/{arm}/positions", "positions")
+                  for arm in arms),
+                plot("Joint velocities (rad/s)", "/telemetry/baxter/**/velocities", "velocities"),
+                plot("Gripper openings", "/telemetry/baxter/**/gripper_open", "gripper"),
+                plot("Tool position error (m)", "/telemetry/tool/position_error_m", "position_error"),
+                plot("Tool orientation error (rad)", "/telemetry/tool/orientation_error_rad", "orientation_error"),
+                plot("Planning state", "/telemetry/plan/**", "plan"),
+                plot("Keyframed joint locks (rad)", "/telemetry/locks/**", "positions"),
             ),
-            column_shares=[3, 2],
+            rrb.TextLogView(name="Actions and phases", origin="/events"),
+            row_shares=[3, 2],
+        ),
+        column_shares=[3, 2],
+    )
+    return rrb.Blueprint(
+        rrb.Vertical(
+            dashboard,
+            rrb.StateTimelineView(name="Command and action timeline", origin="/events/timeline"),
+            row_shares=[3, 1],
         ),
         rrb.TimePanel(timeline=TIMELINE),
         auto_layout=False,
@@ -179,6 +217,37 @@ def _link_poses(model, samples):
     ]
 
 
+def _states(recording, samples, commands):
+    lanes = {
+        "01_input_command": [],
+        "02_action_step": [],
+        "03_motion_phase": [],
+    }
+    command = "Command unavailable"
+    remaining = iter(commands)
+    pending = next(remaining, None)
+    for sample in samples:
+        index = sample["action_index"]
+        while pending is not None and pending["action_index"] <= max(index, 0):
+            command = pending["command"]
+            pending = next(remaining, None)
+        object_id, target_id = sample["object_id"], sample["target_id"]
+        participants = " → ".join(dict.fromkeys(item for item in (object_id, target_id) if item))
+        action = sample["action"].replace("_", " ").capitalize()
+        step = f"{index + 1}. {action} {participants}".rstrip() if index >= 0 else "Ready"
+        states = (command, step, sample["phase"].replace("_", " ").capitalize())
+        for lane, state in zip(lanes.values(), states):
+            if not lane or lane[-1][1] != state:
+                lane.append((sample["time_s"], state))
+    for name, events in lanes.items():
+        recording.send_columns(
+            f"events/timeline/{name}",
+            indexes=_time([time for time, _ in events]),
+            columns=rr.StateChange.columns(state=[value for _, value in events]),
+            strict=True,
+        )
+
+
 def _events(recording, samples):
     transitions = []
     previous = None
@@ -209,14 +278,9 @@ def _sample_batch(recording, samples, link_poses, object_ids):
             recording, f"world/objects/{_entity_part(object_id)}", indexes,
             [sample["object_poses"][object_id] for sample in samples],
         )
-    transforms = {}
     for item, field in (("target", "tool_target"), ("achieved", "tool_pose")):
-        transforms[item] = np.asarray([sample[field] for sample in samples])
-        _transforms(recording, f"world/tool/{item}", indexes, transforms[item])
-    target, achieved = transforms["target"], transforms["achieved"]
-    distance = np.linalg.norm(target[:, :3, 3] - achieved[:, :3, 3], axis=1)
-    rotation_delta = target[:, :3, :3] @ achieved[:, :3, :3].transpose(0, 2, 1)
-    orientation = Rotation.from_matrix(rotation_delta).magnitude()
+        _transforms(recording, f"world/tool/{item}", indexes, [sample[field] for sample in samples])
+    distance, orientation = _tool_errors(samples)
     _scalars(recording, "telemetry/tool/position_error_m", indexes, distance)
     _scalars(recording, "telemetry/tool/orientation_error_rad", indexes, orientation)
 
@@ -250,7 +314,7 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
     for destination in (recording_path, blueprint_path):
         destination.parent.mkdir(parents=True, exist_ok=True)
 
-    view = _blueprint()
+    view = _blueprint(trajectory["active_arm"], _fixed_ranges(samples, model))
     view.save(APPLICATION_ID, blueprint_path)
     stream = rr.RecordingStream(APPLICATION_ID)
     sinks = [rr.FileSink(recording_path)]
@@ -294,6 +358,7 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
                     static=True,
                 )
         _events(stream, samples)
+        _states(stream, samples, trajectory.get("command_segments", []))
         for start in range(0, len(samples), BATCH_SIZE):
             batch = samples[start:start + BATCH_SIZE]
             poses = _link_poses(model, batch)
