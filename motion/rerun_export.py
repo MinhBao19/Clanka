@@ -699,7 +699,7 @@ class _LiveTelemetryWindow:
         return batch, gap
 
 
-def _static_recording(stream, trajectory, *, controller=False, show_table=True):
+def _static_recording(stream, trajectory, *, controller=False, show_table=True, show_hardware=False):
     stream.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
     if show_table:
         centers, sizes = table_boxes()
@@ -729,7 +729,7 @@ def _static_recording(stream, trajectory, *, controller=False, show_table=True):
                 rr.SeriesLines(names=names, colors=ARM_PALETTE, **style),
                 static=True,
             )
-        if controller and not show_table:
+        if show_hardware:
             for item, alpha in (("measured", 255), ("target", 120)):
                 stream.log(f"{HARDWARE_PATH}/{arm}/{item}", rr.SeriesLines(
                     names=[f"{name} {item}" for name in names],
@@ -854,7 +854,8 @@ def _log_samples(stream, samples, model, object_ids, trajectory, *, initialize):
 class ControllerRecording:
     """Append motion and scene revisions to one Rerun store and timeline."""
 
-    def __init__(self, recording_path: Path, blueprint_path: Path, connect_url: str | None = None, *, show_table=True):
+    def __init__(self, recording_path: Path, blueprint_path: Path, connect_url: str | None = None, *,
+                 show_table=True, show_hardware=None):
         recording_id = uuid4()
         self._stream = _ControllerOutput(recording_path, blueprint_path, connect_url, recording_id)
         self._window = None
@@ -870,6 +871,7 @@ class ControllerRecording:
         self._blueprint_path = blueprint_path
         self._live = bool(connect_url)
         self._show_table = show_table
+        self._show_hardware = not show_table if show_hardware is None else show_hardware
         self._next_time = 0.0
         self._objects = None
         self._trail_positions = {}
@@ -905,11 +907,12 @@ class ControllerRecording:
             # Session axes stay fixed as motion clips and scene objects are added.
             ranges.update(position_error=(0., 0.6), orientation_error=(0., np.pi), plan=(-1.5, 64.5))
             view = _blueprint(trajectory["active_arm"], ranges, samples[0]["object_poses"],
-                              show_controller=True, show_hardware=not self._show_table)
+                              show_controller=True, show_hardware=self._show_hardware)
             view.save(APPLICATION_ID, self._blueprint_path)
             stream.send_blueprint(view, make_active=self._live, make_default=True)
             stream.send_recording_name(APPLICATION_ID)
-            _static_recording(stream, trajectory, controller=True, show_table=self._show_table)
+            _static_recording(stream, trajectory, controller=True, show_table=self._show_table,
+                              show_hardware=self._show_hardware)
             _static_robot(stream, model, set(self._link_poses(samples[0], model)))
 
         stream.set_time(TIMELINE, duration=np.timedelta64(round(time_s * 1e9), "ns"))

@@ -1,9 +1,14 @@
 """ROS-independent arm command validation. Angles are radians, times monotonic."""
 import threading
-from compat import finite
+
+if __package__:
+    from .compat import finite
+else:
+    from compat import finite
 
 JOINTS = tuple(side + '_' + suffix for side in ('left', 'right')
                for suffix in ('s0', 's1', 'e0', 'e1', 'w0', 'w1', 'w2'))
+MAX_JOINT_SPEED_RAD_S = 0.2
 
 
 def positions(values, limits, complete=False):
@@ -136,7 +141,7 @@ class ArmGate:
                 self.stop()
                 return None
             dt = min(0.02, max(0, now - self.last_tick)) if self.last_tick is not None else 0.02
-            step = 0.2 * dt  # At most 0.2 rad/s, with no catch-up after a scheduler stall.
+            step = MAX_JOINT_SPEED_RAD_S * dt
             output = {n: previous[n] + max(-step, min(step, self.target[n] - previous[n]))
                       for n in self.target}
             self.last_output, self.last_tick = output, now

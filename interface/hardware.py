@@ -198,14 +198,11 @@ def prepare(plan, scene, model, calibration, snapshot):
     return Program(trajectory, snapshot, targets, gripper_steps)
 
 
-class HardwareClient:
-    def __init__(self, arm, names_by_arm, port, *, calibration=None):
-        self.arm = arm
-        self.names = set(names_by_arm["left"]) | set(names_by_arm["right"])
+class AgentClient:
+    def __init__(self, names, port):
+        self.names = set(names)
         self.agent = f"http://127.0.0.1:{port}"
         self.secret = token()
-        self.calibration = calibration
-        self.model = BaxterKinematics(arm) if calibration else None
 
     def _request(self, path, payload=None):
         try:
@@ -273,6 +270,20 @@ class HardwareClient:
         self._check_joint_feedback(state, transit)
         if state.get("session") != session or (session and state.get("fault")):
             raise RuntimeError(state.get("fault") or "Another Baxter drive session is active or the lease expired.")
+        if session is None:
+            self._check_joint_limits(state)
+        return state
+
+
+class HardwareClient(AgentClient):
+    def __init__(self, arm, names_by_arm, port, *, calibration=None):
+        super().__init__(set(names_by_arm["left"]) | set(names_by_arm["right"]), port)
+        self.arm = arm
+        self.calibration = calibration
+        self.model = BaxterKinematics(arm) if calibration else None
+
+    def feedback(self, *, session=None):
+        state = super().feedback(session=session)
         grippers = state.get("grippers")
         grip = grippers.get(self.arm) if isinstance(grippers, dict) else None
         if not isinstance(grip, dict) or grip.get("usable") is not True:

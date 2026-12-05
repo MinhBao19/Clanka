@@ -33,7 +33,7 @@ def load_provider_env() -> None:
             os.environ[name] = value
 
 
-def plan_request(scene, command, mode, *, decision_log=None) -> dict:
+def plan_request(scene, command, mode, *, decision_log=None, respect_manipulation_arm=False) -> dict:
     from .planner import plan
 
     if mode == "offline":
@@ -69,7 +69,7 @@ def plan_request(scene, command, mode, *, decision_log=None) -> dict:
             return selected
 
         decide = choose_and_record
-    result = plan(scene, command, decide)
+    result = plan(scene, command, decide, respect_manipulation_arm=respect_manipulation_arm)
     result["command"] = command.strip()
     result["mode"] = mode
     return result

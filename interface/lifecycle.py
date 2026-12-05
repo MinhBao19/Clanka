@@ -41,8 +41,11 @@ class BackendProcess:
                       "--scene", str(args.scene), "--output-dir", str(args.output_dir), "--arm", args.arm]
         self._args += ["--connect", connect_url] if connect_url else ["--record-only"]
         if args.hardware_calibration:
-            self._args += ["--hardware-calibration", str(args.hardware_calibration),
-                           "--hardware-agent-port", str(args.hardware_agent_port)]
+            self._args += ["--hardware-calibration", str(args.hardware_calibration)]
+        if args.demo_arm_udp:
+            self._args.append("--demo-arm-udp")
+        if args.hardware_calibration or args.demo_arm_udp:
+            self._args += ["--hardware-agent-port", str(args.hardware_agent_port)]
         self._lock = Lock()
         self._process = None
         self._port = None

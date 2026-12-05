@@ -12,7 +12,7 @@ borderless Firefox window. Pick Offline, JEV, or ChatGPT, then enter a tabletop
 command. The controller runs the existing planner and Baxter motion compiler.
 Edits and completed commands update the session scene, and each new command
 starts from the previous simulated arm pose.
-The controller plays motion in real time in a background worker. You can
+The controller plays simulation-only commands at 2× speed in a background worker. You can
 close the browser while a command runs. Scene edits are available between runs.
 Use **Stop backend** to shut down the controller backend, simulator and telemetry.
 The panel stays available for **Start backend**, which loads the configured scene,
@@ -92,6 +92,39 @@ playback cursor. The recording preserves their full history for replay.
 Use `--record-only` to save files without a viewer, `--scene` to start with
 another scene, `--arm left` to set the idle tool and initial view, or `--connect` to target an
 existing Rerun proxy. The controller is served on loopback.
+
+## Play a virtual tabletop command on Baxter over UDP
+
+The UDP demo uses the default virtual tabletop scene and moves either or both
+physical Baxter arms along the simulated path. Gripper actions and object motion
+stay in the virtual scene. For a pickup, the planner starts with the arm on the
+object's side and can retry the pickup and carry with the other arm. End a command
+with `using the right arm` or `using the left arm` to require a particular arm.
+Long joint moves accelerate smoothly, cruise at up to
+0.20 rad/s, then slow to a stop at the keyframe. Rerun follows physical feedback
+at wall-clock speed during these commands.
+
+On the controller computer, start the
+[local Kinetic SDK agent](../tools/digital_twin/README.md#local-headless-kinetic-sdk)
+with `--motion --command-port 5007`. Stop other physical motion controllers
+before starting this mode. Then launch the tabletop controller from the
+repository root.
+
+```bash
+source .env.twin
+python -m interface --demo-arm-udp --arm right
+```
+
+Clear the physical workspace and keep Baxter's emergency stop accessible. Enter
+a tabletop command and select **Simulate on Baxter**. The controller plans and
+checks the path, then sends the arm targets directly to the local agent at
+`127.0.0.1:5007` over UDP. Follow measured arm motion in Rerun. Use **Stop Baxter
+command** to end the run or Baxter's physical emergency stop for an immediate
+stop.
+
+Use `--arm left` to change the default arm or `--hardware-agent-port` to change
+the local HTTP port for feedback and lease control. Launch with
+`--hardware-calibration` for the separate measured-tabletop workflow.
 
 ## Run a tabletop command on Baxter
 
