@@ -36,6 +36,14 @@ Rerun environment requires Python 3.12+, included with Ubuntu 24.04. On Ubuntu
 22.04, provide a separate Python 3.12+ interpreter and its venv support, then
 use `RERUN_PYTHON=python3.12 ./tools/rerun/install.sh`.
 
+### Local Python with mise
+
+With [mise](https://mise.jdx.dev/getting-started) installed and activated in
+your shell, run `mise trust` and `mise install` from the repository root.
+The project pins Python 3.14.4 and activates the root `.venv` when you enter
+the checkout. It creates the environment if it is missing. In a shell without
+activation, use `mise exec -- python` to run the project's Python.
+
 ## Clone and run Studio
 
 ```bash
