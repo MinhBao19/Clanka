@@ -152,7 +152,10 @@ def _segments(previous, end, start_tool, target, opening, end_opening, ticks, ra
                opening + fraction*(end_opening - opening))
 
 
-def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, profile=None, command=None):
+def compile_trajectory(
+    plan, scene, model: BaxterKinematics, *, sample_hz=30, profile=None, command=None,
+    initial_positions_rad=None, initial_gripper_open=1.0,
+):
     """Plan in the Baxter base frame and return positions and velocities per arm.
 
     Tool constraints and recorded joint locks are solved at each keyframe.
@@ -168,8 +171,11 @@ def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, pr
     sizes = {item["object_id"]: object_size_m(item) for item in scene["objects"]}
     arm = model.arm
     joint_names = model.joint_names_by_arm
-    current = model.start_positions[arm].copy()
-    grip = 1.0
+    current = (model.start_positions[arm].copy() if initial_positions_rad is None
+               else np.asarray(initial_positions_rad, dtype=float))
+    if not isinstance(initial_gripper_open, (int, float)) or not 0 <= initial_gripper_open <= 1:
+        raise ValueError("initial_gripper_open must be in [0, 1]")
+    grip = float(initial_gripper_open)
     held = None
     grasp = None
     tool_from_object = None
@@ -201,8 +207,9 @@ def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, pr
             "locked_joints_rad": {name: float(q[joint_names[arm].index(name)]) for name in locks},
         })
 
-    home = model.forward(current)
-    sample(-1, {}, "home", current, np.zeros(7), grip, home, home, {})
+    initial_pose = model.forward(current)
+    initial_phase = "home" if initial_positions_rad is None else "start"
+    sample(-1, {}, initial_phase, current, np.zeros(7), grip, initial_pose, initial_pose, {})
     for index, action in enumerate(actions):
         if not isinstance(action, dict):
             raise ValueError(f"action {index} must be a JSON object")

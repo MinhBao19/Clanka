@@ -63,12 +63,15 @@ action events. The exporter sends timeline samples in column batches using
 `send_columns`. Use `--connect` with a proxy URL to direct the stream to a
 different viewer.
 
-The **Command and action timeline** shows the input command, action step, and
-motion phase as separate tracks on `sim_time`. Reasoning output includes the
-original command. For a bare action array, pass `--command "…"`. A combined
-plan can supply `command_segments` with entries such as
+The **Timeline** shows the input command, numbered steps such as `1 Pick`, and
+short phase labels on `sim_time`. The **Action log** includes the object IDs.
+Reasoning output includes the original command. For a bare action array, pass
+`--command "…"`. A combined plan can supply `command_segments` with entries such as
 `{"action_index": 0, "command": "Pour the bottle into the glass."}` to mark
 where each command starts in its zero-based action array.
+
+Recordings from the web interface include a **Controller** tab with the
+scene, operation status, selected decision backend, and action plan when available.
 
 Every telemetry plot has a fixed, locked vertical axis. Joint plots use the
 Baxter limits, grippers use their normalized range, and tool error and plan

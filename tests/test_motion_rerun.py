@@ -73,8 +73,7 @@ def test_rerun_writes_columnar_trajectory_and_blueprint(tmp_path):
         for label in (
             "/world/bodies/left_gripper_tcp", "/world/objects/bin", "/voxels", "size_m", "size_source",
             "/telemetry/baxter/left/positions", "/telemetry/tool/position_error_m", "/events/actions",
-            "/events/timeline/01_input_command", "/events/timeline/02_action_step",
-            "/events/timeline/03_motion_phase",
+            "/events/timeline/01_command", "/events/timeline/02_action", "/events/timeline/03_phase",
         ):
             assert label in result.stdout
         layout = subprocess.run(
@@ -83,6 +82,37 @@ def test_rerun_writes_columnar_trajectory_and_blueprint(tmp_path):
         ).stdout
         assert layout.count("@ScalarAxis:range") == layout.count("@ScalarAxis:zoom_lock") == 8
         assert "@Background:kind" in layout
+
+
+def test_rerun_exports_controller_snapshot_without_objects(tmp_path):
+    from motion.kinematics import BaxterKinematics
+    from motion.trajectory import compile_trajectory
+
+    scene = {"frame_id": "base", "objects": []}
+    event = {"kind": "run", "revision": 2, "mode": "offline", "status": "unsupported",
+             "command": "Play a song.", "message": "Unsupported command.", "plan": {"actions": []}}
+    model = BaxterKinematics("right")
+    trajectory = compile_trajectory([], scene, model)
+    assert len(trajectory["samples"]) == 1
+    recording = tmp_path / "scene.rrd"
+    blueprint = tmp_path / "scene.rbl"
+    export_rerun(trajectory, scene, model, recording, blueprint, controller=event)
+    for artifact in (recording, blueprint):
+        assert artifact.read_bytes().startswith(b"RRF2")
+
+    viewer = Path(sys.executable).with_name("rerun")
+    if viewer.exists():
+        for entity, content in (
+            ("/metadata/controller", '"kind": "run"'),
+            ("/events/controller", event["message"]),
+            ("/events/timeline/01_command", event["command"]),
+        ):
+            result = subprocess.check_output(
+                [str(viewer), "rrd", "print", "-vvv", "--entity", entity, str(recording)], text=True,
+            )
+            assert content in result
+        layout = subprocess.check_output([str(viewer), "rrd", "print", "-vvv", str(blueprint)], text=True)
+        assert "[Controller]" in layout and "[/metadata/controller]" in layout
 
 
 def test_state_lanes_change_at_command_action_and_phase_boundaries():
@@ -109,12 +139,12 @@ def test_state_lanes_change_at_command_action_and_phase_boundaries():
         {"action_index": 0, "command": "Pick up the glass."},
         {"action_index": 1, "command": "Move the glass to the bin."},
     ])
-    assert logged["events/timeline/01_input_command"] == [
+    assert logged["events/timeline/01_command"] == [
         (0, "Pick up the glass."), (400_000_000, "Move the glass to the bin."),
     ]
-    assert logged["events/timeline/02_action_step"] == [
-        (0, "Ready"), (100_000_000, "1. Pick up glass"), (400_000_000, "2. Move to glass → bin"),
+    assert logged["events/timeline/02_action"] == [
+        (0, "Ready"), (100_000_000, "1 Pick"), (400_000_000, "2 Move"),
     ]
-    assert logged["events/timeline/03_motion_phase"] == [
+    assert logged["events/timeline/03_phase"] == [
         (0, "Home"), (100_000_000, "Approach"), (300_000_000, "Close"), (400_000_000, "Arrive"),
     ]

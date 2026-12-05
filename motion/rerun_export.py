@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 import rerun as rr
@@ -17,6 +18,9 @@ BATCH_SIZE = 256
 ARM_NAMES = ("left", "right")
 ARM_PALETTE = [(91, 155, 241), (250, 156, 76), (85, 202, 168), (194, 129, 238),
                (239, 103, 123), (223, 203, 81), (131, 191, 87)]
+ACTION_LABELS = {"pick_up": "Pick", "move_to": "Move", "tilt_wrist": "Tilt",
+                 "return_upright": "Upright", "release": "Release"}
+PHASE_LABELS = {"pregrasp": "Prep", "hold_tilt": "Hold"}
 
 
 def _tool_errors(samples):
@@ -46,7 +50,7 @@ def _fixed_ranges(samples, model):
     }
 
 
-def _blueprint(active_arm, ranges, object_poses):
+def _blueprint(active_arm, ranges, object_poses, *, show_controller=False):
     def plot(title, content, scale):
         return rrb.TimeSeriesView(
             name=title, origin="/telemetry", contents=content,
@@ -62,23 +66,26 @@ def _blueprint(active_arm, ranges, object_poses):
         look_target=workspace + [-0.22, 0, 0.20],
         eye_up=[0, 0, 1],
     )
+    logs = rrb.TextLogView(name="Action log", origin="/events")
+    if show_controller:
+        logs = rrb.Tabs(logs, rrb.TextDocumentView(name="Controller", origin="/metadata/controller"))
     dashboard = rrb.Horizontal(
         rrb.Spatial3DView(
-            name="Baxter digital twin", origin="/world", eye_controls=camera,
+            name="Baxter", origin="/world", eye_controls=camera,
             background=rrb.Background(kind=rrb.components.BackgroundKind.GradientDark),
         ),
         rrb.Vertical(
             rrb.Tabs(
-                *(plot(f"{arm.title()} arm angles (rad)", f"/telemetry/baxter/{arm}/positions", "positions")
+                *(plot(f"{arm.title()} angles (rad)", f"/telemetry/baxter/{arm}/positions", "positions")
                   for arm in arms),
-                plot("Joint velocities (rad/s)", "/telemetry/baxter/**/velocities", "velocities"),
-                plot("Gripper openings", "/telemetry/baxter/**/gripper_open", "gripper"),
-                plot("Tool position error (m)", "/telemetry/tool/position_error_m", "position_error"),
-                plot("Tool orientation error (rad)", "/telemetry/tool/orientation_error_rad", "orientation_error"),
-                plot("Planning state", "/telemetry/plan/**", "plan"),
-                plot("Keyframed joint locks (rad)", "/telemetry/locks/**", "positions"),
+                plot("Joint speed (rad/s)", "/telemetry/baxter/**/velocities", "velocities"),
+                plot("Grippers", "/telemetry/baxter/**/gripper_open", "gripper"),
+                plot("Position error (m)", "/telemetry/tool/position_error_m", "position_error"),
+                plot("Angle error (rad)", "/telemetry/tool/orientation_error_rad", "orientation_error"),
+                plot("Plan state", "/telemetry/plan/**", "plan"),
+                plot("Joint locks (rad)", "/telemetry/locks/**", "positions"),
             ),
-            rrb.TextLogView(name="Actions and phases", origin="/events"),
+            logs,
             row_shares=[3, 2],
         ),
         column_shares=[3, 2],
@@ -86,7 +93,7 @@ def _blueprint(active_arm, ranges, object_poses):
     return rrb.Blueprint(
         rrb.Vertical(
             dashboard,
-            rrb.StateTimelineView(name="Command and action timeline", origin="/events/timeline"),
+            rrb.StateTimelineView(name="Timeline", origin="/events/timeline"),
             row_shares=[3, 1],
         ),
         rrb.TimePanel(timeline=TIMELINE),
@@ -232,11 +239,11 @@ def _link_poses(model, samples):
 
 def _states(recording, samples, commands):
     lanes = {
-        "01_input_command": [],
-        "02_action_step": [],
-        "03_motion_phase": [],
+        "01_command": [],
+        "02_action": [],
+        "03_phase": [],
     }
-    command = "Command unavailable"
+    command = "—"
     remaining = iter(commands)
     pending = next(remaining, None)
     for sample in samples:
@@ -244,11 +251,10 @@ def _states(recording, samples, commands):
         while pending is not None and pending["action_index"] <= max(index, 0):
             command = pending["command"]
             pending = next(remaining, None)
-        object_id, target_id = sample["object_id"], sample["target_id"]
-        participants = " → ".join(dict.fromkeys(item for item in (object_id, target_id) if item))
-        action = sample["action"].replace("_", " ").capitalize()
-        step = f"{index + 1}. {action} {participants}".rstrip() if index >= 0 else "Ready"
-        states = (command, step, sample["phase"].replace("_", " ").capitalize())
+        action, phase = sample["action"], sample["phase"]
+        action_label = ACTION_LABELS.get(action, action.replace("_", " ").capitalize())
+        step = f"{index + 1} {action_label}" if index >= 0 else "Ready"
+        states = (command, step, PHASE_LABELS.get(phase, phase.replace("_", " ").capitalize()))
         for lane, state in zip(lanes.values(), states):
             if not lane or lane[-1][1] != state:
                 lane.append((sample["time_s"], state))
@@ -278,6 +284,28 @@ def _events(recording, samples):
         "events/actions",
         indexes=_time([time for time, _ in transitions]),
         columns=rr.TextLog.columns(text=[message for _, message in transitions]),
+        strict=True,
+    )
+
+
+def _controller_context(recording, controller, scene, time_s):
+    label = controller.get("operation") or controller.get("mode") or controller["kind"]
+    recording.send_recording_name(f"{controller['revision']} · {label.capitalize()}")
+    document = {
+        "event": {key: value for key, value in controller.items() if key != "plan"},
+        "scene": scene,
+    }
+    if "plan" in controller:
+        document["plan"] = controller["plan"]
+    recording.log(
+        "metadata/controller",
+        rr.TextDocument(json.dumps(document, indent=2, allow_nan=False), media_type="application/json"),
+        static=True,
+    )
+    recording.send_columns(
+        "events/controller",
+        indexes=_time([time_s]),
+        columns=rr.TextLog.columns(text=[controller["message"]]),
         strict=True,
     )
 
@@ -314,7 +342,7 @@ def _sample_batch(recording, samples, link_poses, object_ids):
 
 
 def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
-                 blueprint_path: Path, connect_url: str | None = None):
+                 blueprint_path: Path, connect_url: str | None = None, *, controller: dict | None = None):
     """Write the trajectory recording and its blueprint, optionally mirroring to a viewer."""
     samples = trajectory["samples"]
     if not samples:
@@ -327,9 +355,12 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
     for destination in (recording_path, blueprint_path):
         destination.parent.mkdir(parents=True, exist_ok=True)
 
-    view = _blueprint(trajectory["active_arm"], _fixed_ranges(samples, model), samples[0]["object_poses"])
+    view = _blueprint(
+        trajectory["active_arm"], _fixed_ranges(samples, model), samples[0]["object_poses"],
+        show_controller=controller is not None,
+    )
     view.save(APPLICATION_ID, blueprint_path)
-    stream = rr.RecordingStream(APPLICATION_ID)
+    stream = rr.RecordingStream(APPLICATION_ID, recording_id=uuid4() if controller is not None else None)
     sinks = [rr.FileSink(recording_path)]
     if connect_url:
         sinks.append(rr.GrpcSink(connect_url))
@@ -382,8 +413,13 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
                     rr.SeriesLines(names=trajectory["joint_names"][arm], colors=ARM_PALETTE),
                     static=True,
                 )
+        commands = trajectory.get("command_segments", [])
+        if controller is not None:
+            _controller_context(stream, controller, scene, samples[0]["time_s"])
+            if not commands and (command := controller.get("command")):
+                commands = [{"action_index": 0, "command": command}]
         _events(stream, samples)
-        _states(stream, samples, trajectory.get("command_segments", []))
+        _states(stream, samples, commands)
         for start in range(0, len(samples), BATCH_SIZE):
             batch = samples[start:start + BATCH_SIZE]
             poses = _link_poses(model, batch)

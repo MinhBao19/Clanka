@@ -120,6 +120,8 @@ See [bridge details](tools/rerun/README.md).
 
 To turn a reasoning plan and a tagged scene into Baxter joint trajectories and
 an interactive Rerun replay, use the [motion compiler](motion/README.md).
+For a browser that runs tabletop commands and edits the simulated scene while
+Rerun displays the results, use the [simulation controller](interface/README.md).
 
 To use the patched Rerun viewer with simulation, run the following from the
 repository root:

@@ -73,7 +73,7 @@ def _related_object_id(item: dict, name: str) -> str | None:
     return object_id
 
 
-def _scene(scene: dict) -> dict:
+def validate_scene(scene: dict) -> dict:
     if not isinstance(scene, dict):
         raise ValueError("scene must be an object with frame_id and objects")
     frame_id = scene.get("frame_id")
@@ -350,7 +350,7 @@ def plan(scene: dict, command: str, choose: Choose, *, max_steps: int | None = N
     if max_steps is not None and (type(max_steps) is not int or max_steps < 1):
         raise ValueError("max_steps must be a positive integer")
     command = command.strip()
-    scene = _scene(scene)
+    scene = validate_scene(scene)
     grounded = _ground_goal(scene, command, choose)
     if "status" in grounded:
         return grounded

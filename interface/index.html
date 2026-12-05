@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Clanka simulation controls</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <div>
+          <p class="wordmark">Clanka</p>
+          <h1>Simulation controls</h1>
+        </div>
+      </div>
+      <div class="viewer">
+        <span class="viewer-state"><span id="viewer-dot" aria-hidden="true"></span><span id="viewer-label">Checking Rerun</span></span>
+        <div class="viewer-links">
+          <a id="recording" hidden>Recording</a>
+          <a id="blueprint" hidden>Blueprint</a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="panel command-panel" aria-labelledby="command-title">
+      <h2 id="command-title">Run a command</h2>
+      <form id="run-form">
+        <fieldset id="run-fields" disabled>
+          <label for="command">Natural-language command</label>
+          <textarea id="command" name="command" rows="2" maxlength="500" required
+            placeholder="Move the glass to the coffee coaster."></textarea>
+          <div class="command-controls">
+            <label for="model">Decision model</label>
+            <select id="model" name="model" required></select>
+            <button class="primary" type="submit">Run in simulation</button>
+          </div>
+        </fieldset>
+      </form>
+    </section>
+
+    <p id="message" class="message" role="status" aria-atomic="true">Loading the controller…</p>
+
+    <section class="panel scene-panel" aria-labelledby="scene-title">
+      <div class="scene-header">
+        <div>
+          <h2 id="scene-title">Scene objects</h2>
+          <p id="frame" class="muted"></p>
+        </div>
+        <div class="scene-actions">
+          <button class="quiet" id="refresh" type="button">Refresh</button>
+          <button id="add" type="button" disabled><span aria-hidden="true">+</span> Add object</button>
+        </div>
+      </div>
+
+      <div class="scene-content">
+        <div class="object-list">
+          <p id="empty-list" class="muted">Loading objects…</p>
+          <ul id="objects" aria-label="Objects in the scene"></ul>
+        </div>
+
+        <div class="pose-panel">
+          <p id="empty-editor" class="muted">Select an object to edit its pose.</p>
+          <form id="object-form" hidden>
+            <fieldset id="pose-fields">
+              <div class="pose-heading">
+                <h3 id="editor-title">Object pose</h3>
+                <span id="selected-id" class="id"></span>
+              </div>
+              <div id="identity" class="input-grid identity" hidden>
+                <label for="object-id">Object ID
+                  <input id="object-id" name="object_id" type="text" placeholder="glass_2">
+                </label>
+                <label for="tag">Type tag
+                  <input id="tag" name="tag" type="text" placeholder="glass">
+                </label>
+              </div>
+              <div class="coordinates" role="group" aria-labelledby="position-label">
+                <p id="position-label" class="group-label">Position <span>m</span></p>
+                <div class="input-grid triplet">
+                  <label>X <input id="x" name="x" type="number" step="any" required></label>
+                  <label>Y <input id="y" name="y" type="number" step="any" required></label>
+                  <label>Z <input id="z" name="z" type="number" step="any" required></label>
+                </div>
+              </div>
+              <div class="coordinates" role="group" aria-labelledby="rotation-label">
+                <p id="rotation-label" class="group-label">Rotation <span>°</span></p>
+                <div class="input-grid triplet">
+                  <label>Roll <input id="roll" name="roll" type="number" step="any" required></label>
+                  <label>Pitch <input id="pitch" name="pitch" type="number" step="any" required></label>
+                  <label>Yaw <input id="yaw" name="yaw" type="number" step="any" required></label>
+                </div>
+              </div>
+              <details id="size-fields" hidden>
+                <summary>Set object size</summary>
+                <div class="coordinates" role="group" aria-labelledby="size-label">
+                  <p id="size-label" class="group-label">Dimensions <span>m</span></p>
+                  <div class="input-grid triplet">
+                    <label>X <input id="size-x" name="size_x" type="number" step="any"></label>
+                    <label>Y <input id="size-y" name="size_y" type="number" step="any"></label>
+                    <label>Z <input id="size-z" name="size_z" type="number" step="any"></label>
+                  </div>
+                </div>
+              </details>
+              <div class="pose-actions">
+                <button class="primary" id="save" type="submit">Apply pose</button>
+                <button class="quiet" id="cancel" type="button" hidden>Cancel</button>
+                <button class="danger" id="delete" type="button">Delete object</button>
+              </div>
+            </fieldset>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
