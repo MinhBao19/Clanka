@@ -19,11 +19,17 @@ def test_parallel_launches_share_one_viewer(tmp_path, monkeypatch):
         monkeypatch.setattr(viewer, "PROXY", f"rerun+http://{viewer.HOST}:{port}/proxy")
         monkeypatch.setattr(viewer, "_state_dir", lambda: tmp_path)
         monkeypatch.setattr(viewer, "_native_bin", lambda: (None, False))
+        monkeypatch.setenv("DESKTOP_STARTUP_ID", "producer-startup")
+        monkeypatch.setenv("XDG_ACTIVATION_TOKEN", "producer-activation")
+        monkeypatch.setenv("RERUN_RENDERER", "gl")
         launches = []
 
         def launch(args, **options):
             launches.append(args)
             assert options["start_new_session"]
+            assert "DESKTOP_STARTUP_ID" not in options["env"]
+            assert "XDG_ACTIVATION_TOKEN" not in options["env"]
+            assert options["env"]["RERUN_RENDERER"] == "gl"
             listener.listen(16)
             return SimpleNamespace(pid=1234, poll=lambda: None)
 

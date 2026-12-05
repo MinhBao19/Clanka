@@ -72,10 +72,14 @@ def ensure_viewer(cli: Path) -> str:
 
         log_path = state_dir / "viewer.log"
         args = [str(native)] if native else [str(cli), "--bind", HOST, "--port", str(PORT)]
+        # A detached viewer must not inherit the producer's desktop activation request.
+        viewer_env = os.environ.copy()
+        viewer_env.pop("DESKTOP_STARTUP_ID", None)
+        viewer_env.pop("XDG_ACTIVATION_TOKEN", None)
         with log_path.open("w") as log:
             process = subprocess.Popen(
                 args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                start_new_session=True,
+                start_new_session=True, env=viewer_env,
             )
         deadline = time.monotonic() + START_TIMEOUT_S
         while time.monotonic() < deadline:
