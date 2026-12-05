@@ -7,8 +7,9 @@ import numpy as np
 from motion.kinematics import BaxterKinematics
 from motion.tabletop import TOP_Z, X_LIMITS, Y_LIMITS
 from motion.trajectory import compile_trajectory
+from tools.digital_twin.core import MAX_JOINT_SPEED_RAD_S
 
-from .hardware import JOINT_SPEED, MAX_DURATION, PERIOD, Program
+from .hardware import MAX_DURATION, PERIOD, Program
 
 
 # The physical grippers stay in place while the preview animates virtual props.
@@ -49,8 +50,8 @@ def prepare_demo(plan, scene, model, snapshot):
     if contact := collision(initial["left"], initial["right"]):
         raise ValueError(f"The measured pose has a modeled Baxter collision between {contact[0]} and {contact[1]}.")
     trajectory = compile_trajectory(
-        plan, scene, model, sample_hz=1 / PERIOD, joint_speed_limit_rad_s=JOINT_SPEED,
-        initial_positions_rad=initial, check_arm_segment=check_segment,
+        plan, scene, model, sample_hz=1 / PERIOD, joint_speed_limit_rad_s=MAX_JOINT_SPEED_RAD_S,
+        initial_positions_rad=initial, check_arm_segment=check_segment, cruise=True,
     )
     samples = trajectory["samples"]
     if len(samples) < 2:

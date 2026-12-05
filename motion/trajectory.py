@@ -258,13 +258,32 @@ def _relative_move(solver, previous, obj, pose, size, offset, already_held, *, c
     return recording, steps, contact, (lower, upper)
 
 
-def _segments(previous, end, start_tool, target, ticks, rate):
+_CRUISE_RAMP = 0.25
+_CRUISE_PEAK = 1 / (1 - _CRUISE_RAMP)
+
+
+def _cruise_progress(x):
+    """Integrate smoothstep velocity ramps around a constant-speed middle section."""
+    edge = min(x, 1 - x)
+    if edge >= _CRUISE_RAMP:
+        return _CRUISE_PEAK * (x - _CRUISE_RAMP / 2), _CRUISE_PEAK
+    u = edge / _CRUISE_RAMP
+    distance = _CRUISE_PEAK * _CRUISE_RAMP * u**3 * (1 - u / 2)
+    velocity = _CRUISE_PEAK * u**2 * (3 - 2*u)
+    return (distance if x < 0.5 else 1 - distance), velocity
+
+
+def _segments(previous, end, start_tool, target, ticks, rate, *, cruise=False):
     delta = end - previous
     rotations = Slerp([0, 1], Rotation.from_matrix([start_tool[:3, :3], target[:3, :3]]))
     for tick in range(1, ticks + 1):
         x = tick / ticks
-        fraction = x**3 * (10 + x * (-15 + 6*x))
-        derivative = 30*x**2 * (1-x)**2 * rate / ticks
+        if cruise:
+            fraction, slope = _cruise_progress(x)
+        else:
+            fraction = x**3 * (10 + x * (-15 + 6*x))
+            slope = 30*x**2 * (1-x)**2
+        derivative = slope * rate / ticks
         pose = np.eye(4)
         pose[:3, :3] = rotations(fraction).as_matrix()
         pose[:3, 3] = start_tool[:3, 3] + fraction*(target[:3, 3] - start_tool[:3, 3])
@@ -274,7 +293,7 @@ def _segments(previous, end, start_tool, target, ticks, rate):
 def compile_trajectory(
     plan, scene, model: BaxterKinematics, *, sample_hz=30, command=None, profile=None,
     initial_positions_rad=None, initial_gripper_open=1.0, joint_speed_limit_rad_s=None,
-    check_segment=None, check_arm_segment=None,
+    check_segment=None, check_arm_segment=None, cruise=False,
 ):
     """Return sampled joint vectors for both arms.
 
@@ -441,9 +460,11 @@ def compile_trajectory(
             velocity_limits = solver.velocity_limits
             if joint_speed_limit_rad_s is not None:
                 velocity_limits = np.minimum(velocity_limits, joint_speed_limit_rad_s)
-            minimum = np.max(1.875 * abs(end - previous) / velocity_limits)
+            peak = _CRUISE_PEAK if cruise else 1.875
+            minimum = np.max(peak * abs(end - previous) / velocity_limits)
             ticks = max(1, math.ceil(max(duration, minimum) * sample_hz))
-            for q, qdot, desired, fraction in _segments(previous, end, start_tool, target, ticks, sample_hz):
+            for q, qdot, desired, fraction in _segments(previous, end, start_tool, target, ticks, sample_hz,
+                                                       cruise=cruise):
                 achieved = solver.forward(q)
                 x, y, z = achieved[:3, 3]
                 if check_segment is None and X_LIMITS[0] < x < X_LIMITS[1] and Y_LIMITS[0] < y < Y_LIMITS[1] and z < TOP_Z:

@@ -12,7 +12,7 @@ borderless Firefox window. Pick Offline, JEV, or ChatGPT, then enter a tabletop
 command. The controller runs the existing planner and Baxter motion compiler.
 Edits and completed commands update the session scene, and each new command
 starts from the previous simulated arm pose.
-The controller plays motion in real time in a background worker. You can
+The controller plays simulation-only commands at 2× speed in a background worker. You can
 close the browser while a command runs. Scene edits are available between runs.
 Use **Stop backend** to shut down the controller backend, simulator and telemetry.
 The panel stays available for **Start backend**, which loads the configured scene,
@@ -93,7 +93,9 @@ existing Rerun proxy. The controller is served on loopback.
 
 The UDP demo uses the default virtual tabletop scene and moves either or both
 physical Baxter arms along the simulated path. Gripper actions and object motion
-stay in the virtual scene.
+stay in the virtual scene. Long joint moves accelerate smoothly, cruise at up to
+0.20 rad/s, then slow to a stop at the keyframe. Rerun follows physical feedback
+at wall-clock speed during these commands.
 
 On the controller computer, start the
 [local Kinetic SDK agent](../tools/digital_twin/README.md#local-headless-kinetic-sdk)

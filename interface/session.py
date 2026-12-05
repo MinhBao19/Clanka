@@ -43,6 +43,10 @@ class _Playback:
     start_time_s: float | None = None
     cursor: int = 0
 
+    @property
+    def speed(self):
+        return 4 if self.hardware else 2
+
 
 @dataclass(frozen=True)
 class _HardwarePreview:
@@ -311,10 +315,8 @@ class ControllerSession:
                 raise RuntimeError("The simulator stopped before the motion could start.")
             with self._stage_trajectory(trajectory, revision):
                 playback = _Playback(trajectory, scene, final_scene, event, start_event, hardware)
-                samples = trajectory["samples"]
-                if hardware:
-                    samples = [{**sample, "time_s": sample["time_s"] / 4} for sample in samples]
-                self._simulator.play(samples)
+                self._simulator.play([{"time_s": sample["time_s"] / playback.speed}
+                                      for sample in trajectory["samples"]])
             self._pending = playback
             state = self._set_state(revision, scene, start_event, running=True)
         return state
@@ -331,8 +333,8 @@ class ControllerSession:
         samples = job.trajectory["samples"]
         if not start == job.cursor < end <= len(samples):
             raise RuntimeError("The simulator returned an invalid motion sample range.")
-        speed = 4 if job.hardware else 1
-        batch = [{**sample, "time_s": job.start_time_s + sample["time_s"] / speed} for sample in samples[start:end]]
+        batch = [{**sample, "time_s": job.start_time_s + sample["time_s"] / job.speed}
+                 for sample in samples[start:end]]
         # A sink may accept part of the batch before it reports an error.
         self._last_time_s = batch[-1]["time_s"]
         self._recording.write_samples(batch, self._telemetry_model)

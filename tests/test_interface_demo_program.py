@@ -7,6 +7,7 @@ import pytest
 from interface.demo_program import prepare_demo
 from motion.kinematics import BaxterKinematics, MotionIKError
 from reasoning.__main__ import plan_request
+from tools.digital_twin.core import MAX_JOINT_SPEED_RAD_S
 
 
 @pytest.fixture(scope="module")
@@ -38,7 +39,7 @@ def test_demo_checks_ik_from_both_measured_arms_and_preserves_virtual_grasps(dem
         assert target.keys() == snapshot["positions"].keys()
         for side, names in model.joint_names_by_arm.items():
             assert [target[name] for name in names] == sample[side]["positions_rad"]
-            assert np.max(np.abs(sample[side]["velocities_rad_s"])) <= 0.12 + 1e-10
+            assert np.max(np.abs(sample[side]["velocities_rad_s"])) <= MAX_JOINT_SPEED_RAD_S + 1e-10
     assert all(target["left_s0"] == snapshot["positions"]["left_s0"] for target in program.targets)
 
 
