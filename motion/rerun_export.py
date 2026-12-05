@@ -25,10 +25,10 @@ LIVE_FLUSH_INTERVAL = timedelta(milliseconds=65)
 ARM_NAMES = ("left", "right")
 ARM_PALETTE = [(91, 155, 241), (250, 156, 76), (85, 202, 168), (194, 129, 238),
                (239, 103, 123), (223, 203, 81), (131, 191, 87)]
-ACTION_LABELS = {"pick_up": "Pick", "move_to": "Move", "tilt_wrist": "Tilt",
-                 "return_upright": "Upright", "release": "Release", "wave_object": "Wave", "mix_wrist": "Mix"}
-PHASE_LABELS = {"pregrasp": "Prep", "hold_tilt": "Hold"}
-JOINT_MODE_COLORS = {"IK": (94, 169, 236), "Gesture": (246, 172, 67),
+ACTION_LABELS = {"reach": "Reach", "reach_left": "Reach L", "tilt_right": "Tilt R",
+                 "tilt_left": "Tilt L", "press_right": "Press R", "move_relative": "Move"}
+PHASE_LABELS = {"approach": "Prep", "capture": "Motion", "transport": "Carry"}
+JOINT_MODE_COLORS = {"IK": (94, 169, 236), "Recorded": (246, 172, 67),
                      "Keyframe": (177, 134, 227), "Hold": (124, 135, 146)}
 OBJECT_TRAILS = "world/trails/objects"
 TOOL_TRAILS = {
@@ -463,12 +463,12 @@ def _joint_marker_frame(sample, poses, arm, anchors, active_arm):
     for (name, body, anchor), angle in zip(anchors, sample[arm]["positions_rad"]):
         pose = poses[body]
         positions.append(tuple(pose[:3, :3] @ anchor + pose[:3, 3] + callout))
-        if arm != active_arm or sample["action_index"] < 0:
+        if arm != sample.get("active_arm", active_arm) or sample["action_index"] < 0:
             mode = "Hold"
+        elif sample.get("control_mode") == "recorded":
+            mode = "Recorded" if name in sample["locked_joints_rad"] else "Hold"
         elif name not in sample["locked_joints_rad"]:
             mode = "IK"
-        elif sample["action"] in ("wave_object", "mix_wrist"):
-            mode = "Gesture"
         else:
             mode = "Keyframe"
         colors.append(JOINT_MODE_COLORS[mode])
@@ -690,7 +690,7 @@ def _write_trails(stream, samples, positions):
         if strips:
             object_rows.append((time_s, strips))
         for path, (field, _) in TOOL_TRAILS.items():
-            segment = _trail_segment(positions, (path, None), sample[field])
+            segment = _trail_segment(positions, (path, sample.get("active_arm")), sample[field])
             if segment is not None:
                 tool_rows[path].append((time_s, [(None, segment)]))
 
@@ -720,8 +720,7 @@ class ControllerRecording:
     """Append motion and scene revisions to one Rerun store and timeline."""
 
     def __init__(self, recording_path: Path, blueprint_path: Path, connect_url: str | None = None):
-        self._recording_id = uuid4()
-        self._stream = _ControllerOutput(recording_path, blueprint_path, connect_url, self._recording_id)
+        self._stream = _ControllerOutput(recording_path, blueprint_path, connect_url, uuid4())
         self._blueprint_path = blueprint_path
         self._live = bool(connect_url)
         self._next_time = 0.0
@@ -755,7 +754,7 @@ class ControllerRecording:
             view = _blueprint(trajectory["active_arm"], ranges, samples[0]["object_poses"], show_controller=True)
             view.save(APPLICATION_ID, self._blueprint_path)
             stream.send_blueprint(view, make_active=self._live, make_default=True)
-            stream.send_recording_name(f"Controller · {self._recording_id.hex[:8]}")
+            stream.send_recording_name(APPLICATION_ID)
             _static_recording(stream, trajectory, controller=True)
             _static_robot(stream, model, set(self._link_poses(samples[0], model)))
 
@@ -873,6 +872,7 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
 
     stream = _open_recording(recording_path, blueprint_path, connect_url)
     try:
+        stream.send_recording_name(APPLICATION_ID)
         styles = _object_styles(trajectory, scene)
         view = _blueprint(trajectory["active_arm"], _fixed_ranges(samples, model, styles), samples[0]["object_poses"])
         view.save(APPLICATION_ID, blueprint_path)

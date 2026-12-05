@@ -12,6 +12,7 @@ from threading import Event, Lock, Thread
 from time import monotonic
 
 from motion.kinematics import BaxterKinematics, MotionIKError
+from motion.passive import PRIMITIVES
 from motion.rerun_export import ControllerRecording
 from motion.tabletop import TOP_Z, X_LIMITS, Y_LIMITS, place_on_table, shuffled_poses
 from motion.trajectory import compile_trajectory
@@ -39,8 +40,6 @@ class _Playback:
 
 def _normalize_scene(scene):
     normalized = validate_scene(scene)
-    if "base_from_frame" in scene:
-        normalized["base_from_frame"] = scene["base_from_frame"]
     for obj in normalized["objects"]:
         obj["size_m"], obj["size_source"] = object_size_m(obj)
     return normalized
@@ -65,7 +64,7 @@ class ControllerSession:
         self.model = BaxterKinematics(arm)
         self._telemetry_model = BaxterKinematics(arm)
         self.state = {"revision": -1}
-        self._arm_state = None
+        self._arms_state = None
         self._pending = None
         self._clock_origin = monotonic()
         self._last_time_s = -1.0
@@ -121,8 +120,12 @@ class ControllerSession:
             yield source, size
 
     def _compile(self, actions, scene, *, background=False):
-        start = self._arm_state or {"positions_rad": None, "gripper_open": 1.0}
-        initial = {"initial_positions_rad": start["positions_rad"], "initial_gripper_open": start["gripper_open"]}
+        initial = {}
+        if self._arms_state is not None:
+            initial = {
+                "initial_positions_rad": {arm: sample["positions_rad"] for arm, sample in self._arms_state.items()},
+                "initial_gripper_open": {arm: sample["gripper_open"] for arm, sample in self._arms_state.items()},
+            }
         if background:
             simulator = self._simulator
             if simulator is None:
@@ -153,7 +156,7 @@ class ControllerSession:
         sample = {**trajectory["samples"][0], "time_s": time_s}
         recording.write_samples([sample], self._telemetry_model)
         recording.flush()
-        return sample[self.model.arm]
+        return {arm: sample[arm] for arm in self.model.joint_names_by_arm}
 
     def _publish(self, scene, event):
         trajectory = self._compile([], scene)
@@ -163,7 +166,7 @@ class ControllerSession:
                 self._check_open()
                 time_s = self._timeline_time(monotonic()) if revision else 0.0
                 self._last_time_s = time_s
-                self._arm_state = self._record_snapshot(self._recording, trajectory, scene, event, revision, time_s)
+                self._arms_state = self._record_snapshot(self._recording, trajectory, scene, event, revision, time_s)
         return self._set_state(revision, scene, event)
 
     def new_recording(self, _payload):
@@ -216,6 +219,10 @@ class ControllerSession:
             "scene": scene,
             "tabletop": {"frame_id": "base", "height_m": TOP_Z, "x_limits_m": X_LIMITS, "y_limits_m": Y_LIMITS},
             "models": _models(),
+            "primitives": [{"id": name, "arm": arm, "description": description}
+                           for name, (arm, description) in PRIMITIVES.items()],
+            "composed_actions": [{"id": "move_relative", "arms": ["left", "right"],
+                                  "description": "Move a simulated object by a scene-frame offset in metres."}],
             "rerun": {
                 "live": self.connect_url is not None,
                 "recording_id": self._recording_id,
@@ -264,7 +271,7 @@ class ControllerSession:
         self._last_time_s += 1e-6
         self._recording.note(self._last_time_s, job.event["message"], idle=True)
         self._recording.flush()
-        self._arm_state = batch[-1][self.model.arm]
+        self._arms_state = {arm: batch[-1][arm] for arm in self.model.joint_names_by_arm}
         self._pending = None
         self._set_state(job.start_event["revision"], job.final_scene, job.event)
 
@@ -387,5 +394,7 @@ class ControllerSession:
         except (MotionIKError, RuntimeError) as exc:
             return self._publish(scene, {**event, "status": "error", "message": str(exc)})
         updated = _normalize_scene({**scene, "objects": plan["final_scene"]["objects"]})
+        event["capture_episodes"] = {frame["action_index"]: frame["episode_id"]
+                                     for frame in trajectory["keyframes"] if frame.get("episode_id")}
         event["message"] = f"Simulated {len(plan['actions'])} actions."
         return self._queue(trajectory, scene, updated, event)

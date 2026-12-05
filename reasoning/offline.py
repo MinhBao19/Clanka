@@ -4,33 +4,14 @@ import re
 
 from .directions import directional_move
 
-COMMANDS = (
-    ("poured_into", re.compile(
-        r"(?:pour|empty)\s+(?:the contents of\s+|from\s+)?(.+?)\s+(?:into|in)\s+(.+)",
-        re.IGNORECASE,
-    )),
-    ("poured_onto", re.compile(
-        r"(?:pour|empty)\s+(?:the contents of\s+|from\s+)?(.+?)\s+(?:on\s+top\s+of|onto|on)\s+(.+)",
-        re.IGNORECASE,
-    )),
-    ("inside", re.compile(
-        r"(?:(?:drop|throw|toss|put|place|move|set)\s+(?:away\s+)?|dispose\s+of\s+)"
-        r"(.+?)\s+(?:inside|into|in)\s+(.+)",
-        re.IGNORECASE,
-    )),
-    ("on", re.compile(
-        r"(?:move|put|place|set)\s+(.+?)\s+(?:on\s+top\s+of|onto|on|to)\s+(.+)",
-        re.IGNORECASE,
-    )),
+COMMAND = re.compile(
+    r"^(reach|tilt|press)(?=[\s_]|$)[\s_]*(.*)$", re.IGNORECASE,
 )
-GESTURE_COMMANDS = (
-    ("wave", re.compile(r"wave\s+(.+?)(?:\s+around)?(?:\s+in\s+the\s+air)?", re.IGNORECASE)),
-    ("mix", re.compile(
-        r"(?:(?:spin|rotate|turn)\s+(?:the\s+)?wrist\s+to\s+)?(?:mix|stir|swirl|shake)\s+(?:up\s+)?"
-        r"(?:the\s+contents\s+(?:of|in)\s+|(?:what's|what\s+is)\s+in\s+)?(.+)",
-        re.IGNORECASE,
-    )),
+LIMB = re.compile(
+    r"^(?:with (?:the |your )?)?(?:(?:the |your )?wrist (?:to the )?)?"
+    r"(?P<side>left|right)(?: (?:arm|wrist|hand))?(?=\s|$)\s*", re.IGNORECASE,
 )
+TARGET_PREFIX = re.compile(r"^(?:towards?|for|to|at|near|over|on)\s+", re.IGNORECASE)
 TRASH_NAMES = {("trash",), ("rubbish",), ("garbage",), ("waste",)}
 BIN_NAMES = {
     ("bin",), ("trash", "bin"), ("trash", "can"), ("garbage", "bin"),
@@ -71,25 +52,23 @@ def _source_references(source: str, objects: list[dict]) -> list[tuple[str, ...]
     return [_noun_phrase(part) for part in parts]
 
 
-def _parse_command(command: str) -> tuple[str, str, tuple[str, ...]] | None:
-    command = re.sub(r"^please\s+", "", command.strip(), flags=re.IGNORECASE)
-    if movement := directional_move(command):
-        source, direction = movement
-        return "translate", source, (direction,)
-    for relation, pattern in COMMANDS:
-        if match := pattern.fullmatch(command):
-            source, target = match.groups()
-            group = _group_description(source)
-            if group is not None and group[1] is None:
-                target, *exclusions = EXCLUSION.split(target, maxsplit=1)
-                if exclusions:
-                    source += " except " + exclusions[0]
-            return relation, source, _noun_phrase(target)
-    command = command.rstrip(".!?")
-    for relation, pattern in GESTURE_COMMANDS:
-        if match := pattern.fullmatch(command):
-            return relation, match[1], ()
-    return None
+def _parse_command(command: str) -> tuple[str, str] | None:
+    command = re.sub(r"^please\s+", "", command.strip(), flags=re.IGNORECASE).lower().rstrip(".!? ")
+    move = directional_move(command)
+    if move is not None:
+        return "move_relative", move[0]
+    match = COMMAND.fullmatch(command)
+    if match is None:
+        return None
+    verb, phrase = match.groups()
+    side = LIMB.match(phrase)
+    if side:
+        phrase = phrase[side.end():]
+    arm = side["side"] if side else "right"
+    if verb == "press" and arm == "left":
+        return None
+    primitive = "reach" if verb == "reach" and arm == "right" else f"{verb}_{arm}"
+    return primitive, TARGET_PREFIX.sub("", phrase)
 
 
 def _group_description(source: str) -> tuple[tuple[str, ...], str | None] | None:
@@ -143,15 +122,15 @@ def offline_choose(context: dict, question: str, options: dict[str, str]) -> str
     if parsed is None:
         return "unsupported" if stage == "ground_intent" else "clarify"
 
-    relation, source, target = parsed
+    primitive, source = parsed
     if stage == "ground_intent":
-        return relation if relation in options else "unsupported"
-    if stage == "ground_direction":
-        return target[0] if relation == "translate" and target[0] in options else "clarify"
+        return primitive if primitive in options else "unsupported"
 
     scene_objects = context["scene"]["objects"]
     group = _group_description(source)
     if stage == "ground_source_count":
+        if not source:
+            return "none"
         if group is None:
             count = f"count_{len(_source_references(source, scene_objects))}"
         else:
@@ -161,10 +140,7 @@ def offline_choose(context: dict, question: str, options: dict[str, str]) -> str
     objects = {obj["object_id"]: obj for obj in scene_objects}
     if stage == "ground_source_member":
         return _group_member(group, context["candidate_object_id"], objects) if group else "clarify"
-    reference = (
-        target if stage == "ground_target"
-        else _source_references(source, scene_objects)[context["source_index"]]
-    )
+    reference = _source_references(source, scene_objects)[context["source_index"]]
     matches = [
         key
         for key, object_id in context["candidate_objects"].items()

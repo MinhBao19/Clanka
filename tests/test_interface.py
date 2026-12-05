@@ -115,6 +115,35 @@ def completed_run(request, started):
     return state
 
 
+def test_directional_action_moves_object_in_controller_and_rerun(interface, tmp_path):
+    initial = interface("/api/state")
+    assert "move_relative" in [action["id"] for action in initial["composed_actions"]]
+    command = "Move the glass 2 cm left."
+    started = interface("/api/run", {"revision": initial["revision"], "mode": "offline", "command": command})
+    finished = completed_run(interface, started)
+    assert finished["last_event"]["status"] == "success"
+    start = scene_object(initial, "glass_1")["transform"]
+    end = scene_object(finished, "glass_1")["transform"]
+    assert [row[:3] for row in start] == [row[:3] for row in end]
+    assert [row[3] for row in end] == pytest.approx([start[0][3], start[1][3] + 0.02, start[2][3], 1])
+
+    motion = trajectory(finished, tmp_path / "recordings")
+    assert motion["samples"][-1]["object_poses"]["glass_1"][1][3] == pytest.approx(end[1][3])
+    reader = download_recording(interface, finished["rerun"], tmp_path / "move.rrd")
+    poses = ("/world/objects/glass_1", "Transform3D:translation")
+    timeline = ("/events/timeline/02_action", "StateChange:state")
+    context = ("/metadata/controller", "TextDocument:text")
+    rows = recorded_rows(reader, {path: {component} for path, component in (poses, timeline, context)})
+    moves = sorted(rows[poses])
+    assert moves[-1][1][0] == pytest.approx([row[3] for row in end[:3]], abs=1e-5)
+    assert any(start[1][3] + 0.002 < value[0][1] < end[1][3] - 0.002 for _, value in moves)
+    assert ["1 Move"] in [value for _, value in rows[timeline]]
+    run = json.loads(max(rows[context])[1][0])
+    assert run["plan"]["actions"] == [{"action": "move_relative", "arm": "right",
+                                      "object_id": "glass_1", "offset_m": [0, 0.02, 0]}]
+    assert run["event"]["capture_episodes"].get("0")
+
+
 def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     assert b"<html" in interface("/", raw=True)
     assert b'<iframe src="/"' in interface("/window", raw=True)
@@ -122,6 +151,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     models = {model["id"]: model["available"] for model in initial["models"]}
     assert set(models) == {"offline", "jev", "openai"}
     assert models["offline"] is True
+    assert {p["id"] for p in initial["primitives"]} == {"reach", "reach_left", "tilt_right", "tilt_left", "press_right"}
     assert initial["rerun"]["live"] is False
     assert initial["rerun"]["recording_id"] == 1
     initial_recording = initial["rerun"]["recordings"][0]
@@ -172,7 +202,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     assert moved["revision"] == added["revision"] + 1
     assert scene_object(moved, "test_part")["transform"] == moved_pose
 
-    command = "Move the glass to the coffee coaster."
+    command = "Reach toward the glass, then tilt left."
     started = interface("/api/run", {
         "revision": moved["revision"], "command": command, "mode": "offline",
     })
@@ -208,8 +238,8 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     assert ran["revision"] == moved["revision"] + 1
     assert ran["last_event"]["status"] == "success", ran["last_event"]
     glass = scene_object(ran, "glass_1")
-    assert glass["on_target_id"] == "coaster_1"
-    assert glass["transform"] != scene_object(initial, "glass_1")["transform"]
+    assert glass == scene_object(initial, "glass_1")
+    assert ran["scene"] == moved["scene"]
     assert scene_object(ran, "test_part")["transform"] == moved_pose
     assert interface("/api/state") == ran
 
@@ -224,7 +254,8 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
 
     snapshot = trajectory(deleted, tmp_path / "recordings")
     assert motion["samples"][-1]["object_poses"]["glass_1"] == glass["transform"]
-    assert snapshot["samples"][0][arm]["positions_rad"] == motion["samples"][-1][arm]["positions_rad"]
+    for side in ("left", "right"):
+        assert snapshot["samples"][0][side]["positions_rad"] == motion["samples"][-1][side]["positions_rad"]
     assert "coaster_1" not in snapshot["samples"][0]["object_poses"]
 
     recording, blueprint = tmp_path / "controller.rrd", tmp_path / "controller.rbl"
@@ -352,7 +383,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     start, end = dict(rows[trail_entities[0], "LineStrips3D:strips"])[part_time][part_index]
     assert start != end
     assert deleted_time - part_time > 5_000_000_000  # the RRD retains older trail segments
-    assert any("glass_1" in labels for labels in trails.values())
+    assert all("glass_1" not in labels for labels in trails.values())
     for entity in trail_entities:
         assert rows[entity, "LineStrips3D:strips"]
 
@@ -471,7 +502,7 @@ def test_interface_stops_the_backend_and_starts_a_clean_session(interface, tmp_p
     assert initial["backend_running"] and initial["simulation_running"] and not initial["running"]
     initial_recording = download_recording(interface, initial["rerun"], tmp_path / "initial.rrd")
     edited = interface("/api/scene", {"revision": initial["revision"], "operation": "delete", "object_id": "bin_1"})
-    command = {"command": "Move the glass 10 cm left.", "mode": "offline"}
+    command = {"command": "Reach toward the glass.", "mode": "offline"}
     started = interface("/api/run", {"revision": edited["revision"], **command})
     assert started["running"]
 

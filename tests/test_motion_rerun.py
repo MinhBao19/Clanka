@@ -35,8 +35,8 @@ def test_rerun_writes_columnar_trajectory_and_blueprint(tmp_path):
         samples.append({
             "time_s": i * 0.02,
             "action_index": 0,
-            "action": "pick_up",
-            "phase": "approach" if i < 2 else "close",
+            "action": "reach",
+            "phase": "approach" if i < 2 else "capture",
             "object_id": "bin/1",
             "target_id": None,
             "left": arm_state,
@@ -48,7 +48,7 @@ def test_rerun_writes_columnar_trajectory_and_blueprint(tmp_path):
         })
     plan = {
         "frame_id": "base", "active_arm": "left", "joint_names": names, "samples": samples,
-        "command_segments": [{"action_index": 0, "command": "Pick up the bin."}],
+        "command_segments": [{"action_index": 0, "command": "Tilt left near the bin."}],
     }
     scene = {"objects": [{"object_id": "bin/1", "tag": "bin", "transform": np.eye(4).tolist()}]}
     model = FakeBaxter()
@@ -166,10 +166,10 @@ def test_rerun_draws_joint_control_and_angles_on_baxter(tmp_path):
 
     scene = json.loads((HERE / "demo_scene.json").read_text())
     model = BaxterKinematics("right")
-    plan = plan_request(scene, "Mix the contents of the glass.", "offline")
+    plan = plan_request(scene, "Tilt left.", "offline")
     motion = compile_trajectory(plan, scene, model, sample_hz=8)
-    path = tmp_path / "mix.rrd"
-    export_rerun(motion, scene, model, path, tmp_path / "mix.rbl")
+    path = tmp_path / "tilt.rrd"
+    export_rerun(motion, scene, model, path, tmp_path / "tilt.rbl")
 
     labels = {}
     colors = {}
@@ -183,13 +183,15 @@ def test_rerun_draws_joint_control_and_angles_on_baxter(tmp_path):
                 assert len(batch["Points3D:positions"][0].as_py()) == 7
     assert len(labels["/world/joints/left"]) == len(motion["samples"])
     assert all(label.endswith("· Hold") for label in labels["/world/joints/left"][0])
-    spin = next(sample for sample in motion["samples"] if sample["phase"] == "spin")
-    time_ns = round(spin["time_s"] * 1e9)
-    right = labels["/world/joints/right"][time_ns]
-    assert right[-1] == f"W2 {spin['right']['positions_rad'][-1]:+.2f} rad · Gesture"
-    assert all(label.endswith("· IK") for label in right[:-1])
-    right_colors = colors["/world/joints/right"][time_ns]
-    assert len(set(right_colors[:-1])) == 1 and right_colors[-1] != right_colors[0]
+    tilt = next(sample for sample in motion["samples"] if sample["phase"] == "capture")
+    time_ns = round(tilt["time_s"] * 1e9)
+    left = labels["/world/joints/left"][time_ns]
+    assert left[-1] == f"W2 {tilt['left']['positions_rad'][-1]:+.2f} rad · Recorded"
+    assert all(label.endswith("· Recorded") for label in left[-3:])
+    assert all(label.endswith("· Hold") for label in left[:-3])
+    assert all(label.endswith("· Hold") for label in labels["/world/joints/right"][time_ns])
+    left_colors = colors["/world/joints/left"][time_ns]
+    assert len(set(left_colors[-3:])) == 1 and left_colors[-1] != left_colors[0]
 
 
 def test_state_lanes_change_at_command_action_and_phase_boundaries():
@@ -207,21 +209,21 @@ def test_state_lanes_change_at_command_action_and_phase_boundaries():
 
     samples = [
         sample(0, -1, "initial", "home"),
-        sample(0.1, 0, "pick_up", "approach"),
-        sample(0.2, 0, "pick_up", "approach"),
-        sample(0.3, 0, "pick_up", "close"),
-        sample(0.4, 1, "move_to", "arrive", "bin"),
+        sample(0.1, 0, "reach", "approach"),
+        sample(0.2, 0, "reach", "approach"),
+        sample(0.3, 0, "reach", "capture"),
+        sample(0.4, 1, "tilt_left", "capture", "bin"),
     ]
     _states(Recording(), samples, [
-        {"action_index": 0, "command": "Pick up the glass."},
-        {"action_index": 1, "command": "Move the glass to the bin."},
+        {"action_index": 0, "command": "Reach toward the glass."},
+        {"action_index": 1, "command": "Tilt left near the bin."},
     ])
     assert logged["events/timeline/01_command"] == [
-        (0, "Pick up the glass."), (400_000_000, "Move the glass to the bin."),
+        (0, "Reach toward the glass."), (400_000_000, "Tilt left near the bin."),
     ]
     assert logged["events/timeline/02_action"] == [
-        (0, "Ready"), (100_000_000, "1 Pick"), (400_000_000, "2 Move"),
+        (0, "Ready"), (100_000_000, "1 Reach"), (400_000_000, "2 Tilt L"),
     ]
     assert logged["events/timeline/03_phase"] == [
-        (0, "Home"), (100_000_000, "Approach"), (300_000_000, "Close"), (400_000_000, "Arrive"),
+        (0, "Home"), (100_000_000, "Prep"), (300_000_000, "Motion"),
     ]

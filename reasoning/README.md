@@ -36,60 +36,39 @@ the bundled examples. Use the local server to plan new commands with any backend
 Get the same structured result from the terminal:
 
 ```bash
-python3 -m reasoning plan --mode offline
-python3 -m reasoning plan --mode jev --scene reasoning/demo_scene.json \
-  --command "Pour the bottle and can into the glass."
-python3 -m reasoning plan --mode openai --command "Put everything except the bottle into the bin."
-python3 -m reasoning plan --mode offline --command "Put the glass into the bin."
-python3 -m reasoning plan --mode offline --command "Move the glass and bottle and trash into the bin."
-python3 -m reasoning plan --mode offline --command "Put all other items into the trash bin."
-python3 -m reasoning plan --mode offline --command "Put everything except the bottle into the bin."
-python3 -m reasoning plan --mode offline --command "Pour the can onto the coffee coaster."
+python3 -m reasoning plan --mode offline --command "Reach toward the glass, then tilt left."
+python3 -m reasoning plan --mode offline --command "Move the glass 2 cm left."
+python3 -m reasoning plan --mode jev --command "Reach left toward the bottle."
+python3 -m reasoning plan --mode openai --command "Press right on the coffee coaster."
 ```
 
 ## Scene and output
 
-See [demo_scene.json](demo_scene.json) for the input shape. The scene has a
-`frame_id` and an `objects` array. Each entry has a unique `object_id`, a type
-`tag`, and a row-major 4×4 `transform` mapping object coordinates into that
-frame. The tabletop demo uses X and Y across the table and Z up, in metres.
-An object can also carry `size_m`, its full X/Y/Z extents in its own frame,
-and `size_source`, which records where the dimensions came from. These
-fields follow the object into the final scene. The demo fixture uses voxel
-mesh bounds.
-Tags and display labels help resolve object references in commands. Any
-distinct object IDs can be the source and destination of these actions.
-The destination provides a reference pose, with optional geometric offsets
-measured in its local frame. For example, `placement_offset_m` puts the demo
-glass's origin above the coaster surface.
+See [demo_scene.json](demo_scene.json) for the input shape. Each object has a
+unique `object_id`, a `tag`, and a row-major 4×4 `transform` from the object's
+local frame to the scene frame. The optional `size_m` contains full XYZ
+extents in metres.
 
-The selected backend resolves the action, source objects, and any destination. Commands can name
-sources, select every eligible object, describe a group
-such as all cans, or name items to exclude. Named sources execute in the
-command's order. Groups execute in scene order. The planner returns a
-sequence only after checking the goal and confirming the gripper is empty.
+All decision backends can select five captured primitives and the composed
+`move_relative` action. Each instruction has an `action` ID, an `arm` and
+an `object_id`. Captured primitives can use a null object ID for a
+free-space motion. Targets can be
+named individually, selected as a group, or excluded. Join successive
+motions with `then`. Scene tags help resolve names and any object can be a
+target. The planner returns a status when the request is ambiguous or
+requires a motion outside the catalog.
 
-- **Placement.** Pick up each named source, move it to the shared
-  destination, and release it on or inside as requested.
-- **Relative move.** `Move the glass 10 cm left` picks it up and releases
-  it 10 cm from its starting position with the same rotation. The default
-  distance is 5 cm. Directions follow the scene axes (+X forward, +Y left,
-  +Z up). Horizontal diagonals use the stated total distance.
-- **Pouring.** Pick up the source, move it above the destination, tilt it,
-  return it upright, and put it back at its original pose. The result
-  distinguishes pouring into an object from pouring onto it. A command can
-  name several sources in one pour plan.
-- **Wave and mix.** `Wave the bottle around` raises and sweeps the held
-  object. `Mix the contents of the glass` rotates the wrist back and forth.
-  Each gesture returns the object to its original pose.
+For example, “Move the glass 2 cm left” produces the following action for
+the default scene.
 
-Movement instructions include object IDs and a 4×4 target transform where
-applicable. Any destination can specify `pour_offset_m`, `drop_offset_m`,
-or `inside_offset_m` in its local frame. The tabletop
-demo treats liquid transfer and disposal as simulated state changes.
-Ambiguity, unsupported commands and plans that cannot reach their goal return
-a status and a message.
-
-```bash
-python3 -m pytest tests/test_reasoning_*.py
+```json
+{"action": "move_relative", "arm": "right", "object_id": "glass_1", "offset_m": [0, 0.02, 0]}
 ```
+
+The offset is a translation in scene coordinates. Forward is +X, left is
++Y and up is +Z. “Slightly” or an omitted distance means 5 cm. Moving an
+object preserves its orientation. The browser preview shows its updated XYZ
+coordinates after each move.
+
+See the [motion documentation](../motion/README.md) for the capture counts,
+import procedure, and simulator behaviour.
