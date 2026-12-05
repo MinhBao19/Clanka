@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 import sys
+
+import numpy as np
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -21,7 +23,30 @@ from objectsense.detector import ArucoDetector
 from objectsense.pipeline import PerceptionPipeline
 from objectsense.pose import PnPPoseEstimator
 from objectsense.rerun_logger import RerunLogger
-from objectsense.renderer import SyntheticScene, default_intrinsics
+from objectsense.renderer import SceneObject, SyntheticScene, default_intrinsics
+
+
+def _table_pose(x: float) -> np.ndarray:
+    """Box resting at z=0, lined up along world +X, marker (+Z face) up."""
+    T = np.eye(4)
+    T[:3, 3] = [x, 0.0, 0.045]
+    return T
+
+
+def _overview_camera(distance: float = 0.5) -> np.ndarray:
+    """Camera 0.5 m above the table looking straight down (camera-from-world)."""
+    T_wc = np.eye(4)
+    T_wc[:3, :3] = np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]], dtype=float)
+    T_wc[:3, 3] = [0.0, 0.0, distance]
+    return np.linalg.inv(T_wc)
+
+
+def _webcam_marker_points(marker_id: int) -> np.ndarray:
+    """Fallback 3D corners for an 8 cm printed marker (webcam mode)."""
+    h = 0.04
+    return np.array(
+        [[+h, -h, 0], [-h, -h, 0], [-h, +h, 0], [+h, +h, 0]], dtype=np.float64
+    )
 
 
 def main() -> int:
@@ -39,19 +64,34 @@ def main() -> int:
     intr = default_intrinsics()
 
     if args.source == "synthetic":
-        scene = SyntheticScene(intr, n_objects=args.n_objects, seed=0)
-        source = SyntheticCameraSource(
-            scene, moving=args.moving, noise_std=1.0, fps=args.fps
+        # Same table-top layout as the test suite: N boxes in a row.
+        n = max(1, args.n_objects)
+        xs = np.linspace(-0.16, 0.16, n)
+        classes = ["can", "cup", "box", "book", "bottle", "mug", "jar",
+                  "tin", "pad", "pot"]
+        objects = [
+            SceneObject(
+                marker_id=i,
+                object_class=classes[i % len(classes)],
+                size=(0.09, 0.09, 0.09),
+                world_pose=_table_pose(xs[i]),
+            )
+            for i in range(n)
+        ]
+        scene = SyntheticScene(objects=objects, intrinsics=intr, rng_seed=0)
+        cam = _overview_camera()
+        source = SyntheticCameraSource(scene, camera_pose=cam, n_frames=args.frames)
+        detector = ArucoDetector(
+            marker_classes={i: classes[i % len(classes)] for i in range(n)}
         )
-        marker_half = scene.boxes[0].marker_half
-        marker_classes = scene.marker_classes
+        estimator = PnPPoseEstimator(marker_points_fn=scene.marker_corners_3d)
     else:
-        source = WebcamCameraSource(args.index, intr, fps=args.fps)
-        marker_half = 0.04  # 8 cm printed marker default
-        marker_classes = None
+        source = WebcamCameraSource(args.index, intr)
+        detector = ArucoDetector()
+        estimator = PnPPoseEstimator(marker_points_fn=_webcam_marker_points)
+        if args.frames is not None:
+            source._n_frames = args.frames  # type: ignore[attr-defined]
 
-    detector = ArucoDetector(marker_classes=marker_classes)
-    estimator = PnPPoseEstimator(marker_half)
     logger = RerunLogger(app_id=args.app_id, rrd_path=args.rrd)
 
     pipeline = PerceptionPipeline(source, detector, estimator, logger=logger)
