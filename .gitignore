@@ -47,6 +47,9 @@ build/
 *.pid
 .cache/
 
+# Ultralytics CLIP weights downloaded by the native camera detector.
+/weights/clip/
+
 # Local settings and secrets; keep shareable environment templates.
 .env
 .env.*

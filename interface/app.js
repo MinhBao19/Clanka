@@ -17,6 +17,15 @@ let stateRequest = null;
 let pollRequest = null;
 let pollTimer = null;
 let displayedPose = null;
+let lastCommandWarning = null;
+
+function showCommandWarning(message) {
+  byId("command-warning-message").textContent = message;
+  const dialog = byId("command-warning");
+  if (!dialog.open) dialog.showModal();
+}
+
+byId("dismiss-command-warning").addEventListener("click", () => byId("command-warning").close());
 
 function poseFromTransform(matrix) {
   const cosPitch = Math.hypot(matrix[0][0], matrix[1][0]);
@@ -173,6 +182,14 @@ function applyState(next, preferredId = selectedId) {
   const sceneChanged = busy || !state || next.revision !== state.revision
     || next.backend_pid !== state.backend_pid || next.running !== state.running || preferredId !== selectedId;
   state = next;
+  const event = state.last_event;
+  if (event?.kind === "run" && !["success", "running"].includes(event.status)) {
+    const key = `${state.revision}:${event.run_id || ""}:${event.status}:${event.message}`;
+    if (key !== lastCommandWarning) {
+      lastCommandWarning = key;
+      showCommandWarning(event.warning?.message || event.message);
+    }
+  }
   drawViewer();
   if (sceneChanged) {
     selectedId = state.scene.objects.find((object) => object.object_id === preferredId)?.object_id
@@ -231,6 +248,7 @@ async function fetchState(path, message, body, preferredId) {
     if (!signal?.aborted) {
       delay = 1200;
       showMessage(!busy && state?.running ? "Could not refresh simulation status. Retrying…" : error.message, "error");
+      if (path === "/api/run") showCommandWarning(error.message);
     }
   } finally {
     if (!signal?.aborted) {

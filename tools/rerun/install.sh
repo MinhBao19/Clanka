@@ -8,5 +8,5 @@ if ! "$python_bin" -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
     exit 1
 fi
 "$python_bin" -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements.txt -r ../../motion/requirements.txt
 echo 'Rerun bridge installed. Start RobotSim, then run ./tools/rerun/run.sh from the repository root.'

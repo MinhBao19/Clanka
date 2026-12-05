@@ -1,0 +1,8 @@
+objects:
+  soda_can:
+    height_m: 0.137
+    diameter_m: 0.053
+
+  cup:
+    height_m: 0.081
+    diameter_m: 0.080

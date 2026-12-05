@@ -586,3 +586,37 @@ def test_interface_rejects_stale_and_invalid_mutations(interface):
     })
     assert unavailable["last_event"]["status"] != "success"
     assert unavailable["scene"] == updated["scene"]
+
+
+def test_interface_warns_without_playing_rejected_commands(interface, tmp_path):
+    initial = interface("/api/state")
+    assert b'id="command-warning"' in interface("/", raw=True)
+    started = interface("/api/run", {
+        "revision": initial["revision"], "command": "Move the glass to the coffee coaster.", "mode": "offline",
+    })
+    completed = completed_run(interface, started)
+    report = completed["last_event"]["validation"]
+    assert report["playback_completed"]
+    assert report["consumed_samples"] == report["expected_samples"]
+    saved = next((tmp_path / "recordings").rglob(f"{completed['revision']:06d}/validation.json"))
+    assert json.loads(saved.read_text()) == report
+    for command, expected_code in (
+        ("Move the glass to the coffee coaster.", "already_satisfied"),
+        ("Play a song.", "unsupported"),
+        ("Move the spoon to the coffee coaster.", "clarification_required"),
+        ("Put the coffee coaster into the bin.", "motion_not_executable"),
+    ):
+        rejected = interface("/api/run", {"revision": completed["revision"], "command": command, "mode": "offline"})
+        assert not rejected["running"]
+        assert rejected["scene"] == completed["scene"]
+        assert rejected["last_event"]["warning"]["code"] == expected_code
+        assert trajectory(rejected, tmp_path / "recordings")["samples"][0]["right"] == trajectory(completed, tmp_path / "recordings")["samples"][-1]["right"]
+        completed = rejected
+    glass = scene_object(completed, "glass_1")
+    pose = json.loads(json.dumps(glass["transform"]))
+    pose[0][3] = 4
+    moved = interface("/api/scene", {"revision": completed["revision"], "operation": "move", "object_id": "glass_1", "transform": pose})
+    rejected = interface("/api/run", {"revision": moved["revision"], "command": "Wave the glass around.", "mode": "offline"})
+    assert not rejected["running"] and rejected["scene"] == moved["scene"]
+    assert rejected["last_event"]["warning"]["code"] == "motion_not_executable"
+    assert "action 0" in rejected["last_event"]["message"]

@@ -18,6 +18,10 @@ Use **Stop backend** to shut down the controller backend, simulator and telemetr
 The panel stays available for **Start backend**, which loads the configured scene,
 homes both arms, and begins a new recording. Any active command ends at Stop.
 Previously written `.rrd` files are available in the recording output directory.
+Commands that are unsupported, ambiguous, already satisfied, or fail motion
+checks open a **Command cannot run** warning. No command playback starts and
+the scene and arm pose are retained. An occupied support/container must have
+its contents moved first. Fix the command or scene and submit it again.
 
 Use `--no-window` to serve [the controller](http://127.0.0.1:8775/) without
 opening Firefox. The desktop panel uses `xprop` from `x11-utils`. Set
@@ -160,3 +164,19 @@ stop behaviour.
 
 Run `python -m tools.digital_twin.rerun_follow` in another terminal to see the
 measured arm recording alongside the simulated preview.
+
+## Validation
+
+Each command has a run ID and UTC timestamp. Revision directories now contain
+`request.json` (input scene, decision and plan), `trajectory.json`, and, for
+compiled motion, `validation.json`. Validation checks joint positions, sampled
+velocity limits, timing/order, FK at every keyframe and terminal object-pose
+consistency. Completion records the number of samples actually consumed.
+Release corrections are recorded before props snap to planned poses.
+
+These checks describe kinematic playback. They do not establish collision
+clearance, physical grasping, liquid transfer or hardware safety. The controller
+starts a new session on process restart; it is not a durable physical-state
+store. Telemetry-failure recovery also needs further work before hardware use.
+See [the branch validation and Alloy review](VALIDATION.md) for executed runs,
+the 12 cm scripted bin drop, and remaining recovery limitations.

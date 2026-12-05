@@ -303,6 +303,7 @@ def compile_trajectory(
             raise ValueError(f"invalid initial joint positions for the {arm} arm")
 
     samples, keyframes = [], []
+    release_corrections = []
     stopped = [0.0] * 7
     holds = {}
 
@@ -445,7 +446,14 @@ def compile_trajectory(
                     holds[arm] = hold
                 elif fraction == 1 and step.attachment == "release":
                     if hold and hold.settle_at is not None:
-                        objects[hold.object_id] = hold.settle_at.copy()
+                        before = objects[hold.object_id]
+                        after = hold.settle_at
+                        release_corrections.append({"sample_index": len(samples), "action_index": index,
+                            "object_id": hold.object_id, "before": before.tolist(), "after": after.tolist(),
+                            "position_m": float(np.linalg.norm(before[:3, 3] - after[:3, 3])),
+                            "rotation_rad": float(Rotation.from_matrix(before[:3, :3] @ after[:3, :3].T).magnitude()),
+                            "policy": "planned_pose_snap"})
+                        objects[hold.object_id] = after.copy()
                         poses = {**poses, hold.object_id: hold.settle_at.tolist()}
                     holds.pop(arm, None)
                     hold = None
@@ -471,4 +479,5 @@ def compile_trajectory(
         "final_held_objects": samples[-1]["held_objects"],
         "samples": samples,
         "keyframes": keyframes,
+        "release_corrections": release_corrections,
     }

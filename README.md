@@ -121,6 +121,12 @@ Restart the bridge after changing the scene. Stop it with Ctrl+C, close
 the Viewer, and run `./stop.sh` to finish.
 See [bridge details](tools/rerun/README.md).
 
+## Native camera and depth sensing
+
+The [Baxter camera guide](Baxter-Complete-Camera/Baxter-Perception-Portable/README.md)
+covers host-only capture, detection, calibration and depth estimation with the
+physical Baxter head camera or a webcam.
+
 ## Native Rerun and digital twin
 
 To turn a reasoning plan and a tagged scene into Baxter joint trajectories and
