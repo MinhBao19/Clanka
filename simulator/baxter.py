@@ -2,7 +2,7 @@
 import copy
 import hashlib
 from motion.kinematics import MJCF, URDF
-from motion.trajectory import KEYFRAMES
+from motion.keyframes import KEYFRAMES
 import json
 import math
 
@@ -54,7 +54,15 @@ class BaxterExecutor(Executor):
             return None
         # A separate model keeps IK compilation off the live execution lock/model.
         return compile_trajectory(result, self.current_scene(), BaxterKinematics(self.model.arm),
-                                  sample_hz=20, initial_state=self.sample)
+                                  sample_hz=20,
+                                  initial_positions_rad={
+                                      arm: self.sample[arm]["positions_rad"]
+                                      for arm in ("left", "right")
+                                  },
+                                  initial_gripper_open={
+                                      arm: self.sample[arm]["gripper_open"]
+                                      for arm in ("left", "right")
+                                  })
 
     def load(self, result, prepared=None):
         trajectory = prepared if prepared is not None else self.prepare(result)

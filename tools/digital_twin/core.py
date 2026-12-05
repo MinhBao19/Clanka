@@ -34,6 +34,7 @@ class ArmGate:
         self.feedback_at = self.assembly_at = float('-inf')
         self.cuff = {side: (False, float('-inf')) for side in ('left', 'right')}
         self.enabled = False
+        self.assembly_inhibit = 'Baxter assembly is disabled or not ready'
         self.target = None
         self.deadline = float('-inf')
         self.last_output = None
@@ -55,10 +56,29 @@ class ArmGate:
                 and all(not pressed and now - at < 0.3
                         for pressed, at in self.cuff.values()))
 
+    def readiness_issues(self, now):
+        issues = []
+        if not self.actual:
+            issues.append('No valid feedback for all 14 arm joints')
+        elif now - self.feedback_at >= 0.3:
+            issues.append('/robot/joint_states feedback is stale')
+        if now - self.assembly_at >= 0.3:
+            issues.append('/robot/state feedback is missing or stale')
+        elif not self.enabled:
+            issues.append(self.assembly_inhibit)
+        for side, (pressed, seen_at) in sorted(self.cuff.items()):
+            if now - seen_at >= 0.3:
+                issues.append('%s lower-cuff feedback is missing or stale' % side.capitalize())
+            elif pressed:
+                issues.append('%s lower cuff is pressed or reports an unknown state' % side.capitalize())
+        return issues
+
     def begin(self, session, now, arm=None, transport='http'):
         with self.lock:
-            if not self.allow_motion or not self.ready(now):
-                raise ValueError('Motion disabled, stale ROS feedback, fault, or cuff pressed')
+            if not self.allow_motion:
+                raise ValueError('Agent is running in follow-only mode')
+            if not self.ready(now):
+                raise ValueError('; '.join(self.readiness_issues(now)))
             if arm not in (None, 'left', 'right'):
                 raise ValueError('Choose left or right arm')
             if self.session and (arm is not None or self.arm is not None
@@ -105,7 +125,7 @@ class ArmGate:
             if not self.session:
                 return None
             if not self.ready(now) or now >= self.deadline:
-                self.fault = 'Feedback/command watchdog, disabled robot, or cuff pressed'
+                self.fault = '; '.join(self.readiness_issues(now)) or 'Command watchdog expired'
                 self.stop()
                 return None
             if self.target is None:

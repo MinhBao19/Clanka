@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 
 import numpy as np
-from reasoning.planner import _scene, _transform, RELATION_FIELDS
+from reasoning.planner import validate_scene, _transform, RELATION_FIELDS
 
 
 def pose_error(actual, target):
@@ -86,7 +86,7 @@ class Executor:
         self.reset(scene)
 
     def reset(self, scene):
-        normalized = _scene(scene)
+        normalized = validate_scene(scene)
         if normalized['frame_id'] != 'base':
             raise ValueError('Calibrate scene into base first; frame labels alone do not transform poses')
         # A deliberately bounded demo workspace, not a Baxter reachability model.
@@ -179,7 +179,7 @@ class Executor:
             raise ValueError('Active robot arm changed; saved state requires explicit reconciliation')
         if state.get('schema_version')!=1 or state.get('backend')!=self.backend.kind:
             raise ValueError('Session checkpoint schema/backend does not match this simulator')
-        scene=_scene(state['scene'])
+        scene=validate_scene(state['scene'])
         self.initial=state.get('command_initial',scene)
         self.backend.reset(scene)
         for key in ('run_id','index','results','sim_time','tick_count','sequence','error','plan','command_start_time'):
