@@ -52,6 +52,7 @@ blueprint. The files and revision history are saved in `recordings/interface/`.
 Each simulator tick sends a full telemetry sample, including unchanged joint,
 tool, and object data. Live single-sample telemetry uses Rerun's row API,
 and multi-sample telemetry uses `send_columns`. Idle samples stream every 40 ms.
+The live plots and action timeline query the 30 seconds leading up to the cursor.
 Object and tool position trails show the five seconds leading up to the
 playback cursor. The recording preserves their full history for replay.
 

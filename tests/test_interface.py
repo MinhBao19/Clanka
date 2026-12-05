@@ -242,6 +242,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     trail_entities = ("/world/trails/objects", "/world/trails/tool_target", "/world/trails/tool_achieved")
     blueprint_reader = RrdReader(blueprint)
     trail_ranges = {}
+    history_ranges = {}
     views = {}
     contents = {}
     for chunk in blueprint_reader.stream(store=blueprint_reader.blueprints()[0]):
@@ -251,6 +252,8 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
                                         batch["ViewBlueprint:space_origin"][0].as_py()[0])
         if "ViewContents:query" in batch.schema.names:
             contents[chunk.entity_path.removesuffix("/ViewContents")] = batch["ViewContents:query"][0].as_py()
+        if chunk.entity_path.endswith("/VisibleTimeRanges"):
+            history_ranges[chunk.entity_path.removesuffix("/VisibleTimeRanges")] = batch["VisibleTimeRanges:ranges"][0].as_py()
         for entity in trail_entities:
             if chunk.entity_path.endswith(f"{entity}/visualizers"):
                 trail_ranges[entity] = batch["VisibleTimeRanges:ranges"][0].as_py()
@@ -269,6 +272,9 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     assert by_name["Object sizes (m)"] == {"/telemetry/objects/**"}
     assert by_name["Joint speed (rad/s)"] == {f"/telemetry/baxter/{arm}/velocities" for arm in ("left", "right")}
     assert by_name["Grippers"] == {f"/telemetry/baxter/{arm}/gripper_open" for arm in ("left", "right")}
+    assert {views[view][0] for view in history_ranges} == set(by_name) - {"Baxter", "Action log", "Controller"}
+    assert all(ranges == [{"timeline": "sim_time", "range": {"start": -30_000_000_000, "end": 0}}]
+               for ranges in history_ranges.values())
     assert trail_ranges == {
         path: [{"timeline": "sim_time", "range": {"start": -5_000_000_000, "end": 0}}]
         for path in trail_entities

@@ -13,6 +13,8 @@ HOST = "127.0.0.1"
 PORT = 9877
 PROXY = f"rerun+http://{HOST}:{PORT}/proxy"
 START_TIMEOUT_S = 20
+VIEWER_MEMORY_LIMIT = "2GiB"
+LIVE_PROXY_LIMIT = "128MiB"
 ROOT = Path(__file__).resolve().parents[2]
 CLI_COMMANDS = frozenset({
     "-h", "--help", "-V", "--version", "analytics", "auth", "download",
@@ -71,7 +73,10 @@ def ensure_viewer(cli: Path) -> str:
             return PROXY
 
         log_path = state_dir / "viewer.log"
-        args = [str(native)] if native else [str(cli), "--bind", HOST, "--port", str(PORT)]
+        args = [str(native)] if native else [
+            str(cli), "--bind", HOST, "--port", str(PORT),
+            "--memory-limit", VIEWER_MEMORY_LIMIT, "--server-memory-limit", LIVE_PROXY_LIMIT, "--newest-first",
+        ]
         # A detached viewer must not inherit the producer's desktop activation request.
         viewer_env = os.environ.copy()
         viewer_env.pop("DESKTOP_STARTUP_ID", None)

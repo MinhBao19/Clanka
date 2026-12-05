@@ -8,7 +8,6 @@ from uuid import uuid4
 import numpy as np
 import rerun as rr
 import rerun.blueprint as rrb
-from rerun.blueprint.archetypes import DataframeQuery
 from scipy.spatial.transform import Rotation
 
 from .tabletop import table_boxes
@@ -17,7 +16,9 @@ from .voxels import object_size_m, voxel_mesh
 
 APPLICATION_ID = "clanka"
 TIMELINE = "sim_time"
+CLOCK_PATH = "telemetry/sim/clock"
 BATCH_SIZE = 256
+LIVE_HISTORY_S = 30
 ARM_NAMES = ("left", "right")
 ARM_PALETTE = [(91, 155, 241), (250, 156, 76), (85, 202, 168), (194, 129, 238),
                (239, 103, 123), (223, 203, 81), (131, 191, 87)]
@@ -41,7 +42,7 @@ def _tool_errors(samples):
     return distance, Rotation.from_matrix(rotation_delta).magnitude()
 
 
-def _fixed_ranges(samples, model):
+def _fixed_ranges(samples, model, object_styles):
     joint_peak = max(abs(angle) for sample in samples for arm in ARM_NAMES
                      for angle in sample[arm]["positions_rad"])
     velocity_peak = max(abs(rate) for sample in samples for arm in ARM_NAMES
@@ -57,14 +58,22 @@ def _fixed_ranges(samples, model):
         "position_error": (0., 1.05 * max(0.004, float(distance.max()))),
         "orientation_error": (0., 1.05 * max(0.06, float(rotation.max()))),
         "plan": (-1.5, max(1.5, plan_peak + 0.5)),
+        "object_size": (0., max(1., max((1.05 * max(size) for _, size in object_styles.values()), default=0.))),
     }
 
 
 def _blueprint(active_arm, ranges, object_poses, *, show_controller=False):
+    window_start = rrb.TimeRangeBoundary.cursor_relative(seconds=-LIVE_HISTORY_S)
+    window_end = rrb.TimeRangeBoundary.cursor_relative()
+    query = rrb.VisibleTimeRanges(timeline=TIMELINE, start=window_start, end=window_end)
+    axis = rrb.TimeAxis(view_range=rrb.TimeRange(window_start, window_end))
+
     def plot(title, content, scale):
         return rrb.TimeSeriesView(
             name=title, origin="/telemetry", contents=content,
             axis_y=rrb.ScalarAxis(range=ranges[scale], zoom_lock=True),
+            time_ranges=query if show_controller else None,
+            axis_x=axis if show_controller else None,
         )
 
     arms = sorted(ARM_NAMES, key=lambda arm: arm != active_arm)
@@ -102,10 +111,7 @@ def _blueprint(active_arm, ranges, object_poses, *, show_controller=False):
                 plot("Angle error (rad)", "/telemetry/tool/orientation_error_rad", "orientation_error"),
                 plot("Plan state", "/telemetry/plan/**", "plan"),
                 plot("Joint locks (rad)", "/telemetry/locks/**", "positions"),
-                rrb.DataframeView(
-                    name="Object sizes (m)", origin="/telemetry/objects",
-                    query=DataframeQuery(timeline=TIMELINE, auto_scroll=True),
-                ),
+                plot("Object sizes (m)", "/telemetry/objects/**", "object_size"),
             ),
             logs,
             row_shares=[3, 2],
@@ -115,7 +121,11 @@ def _blueprint(active_arm, ranges, object_poses, *, show_controller=False):
     return rrb.Blueprint(
         rrb.Vertical(
             dashboard,
-            rrb.StateTimelineView(name="Timeline", origin="/events/timeline"),
+            rrb.StateTimelineView(
+                name="Timeline", origin="/events/timeline",
+                time_ranges=query if show_controller else None,
+                time_view=axis if show_controller else None,
+            ),
             row_shares=[3, 1],
         ),
         rrb.TimePanel(timeline=TIMELINE),
@@ -357,24 +367,32 @@ def _sample_data(samples, link_poses, objects):
 
     yield "telemetry/plan/action_index", [s["action_index"] for s in samples], _scalars
     yield "telemetry/plan/locked_joint_count", [len(s["locked_joints_rad"]) for s in samples], _scalars
-    yield "telemetry/sim/clock", [s["time_s"] for s in samples], _scalars
+    yield CLOCK_PATH, [s["time_s"] for s in samples], _scalars
+
+
+def _sample_rows(sample, link_poses, objects):
+    for path, values, write in _sample_data([sample], [link_poses], objects):
+        if write is _transforms:
+            pose = np.asarray(values[0], dtype=np.float64)
+            row = rr.Transform3D(translation=pose[:3, 3], quaternion=Rotation.from_matrix(pose[:3, :3]).as_quat())
+        else:
+            row = rr.Scalars(values[0])
+        yield path, row
+
+
+def _log_rows(recording, time_s, rows):
+    recording.set_time(TIMELINE, duration=np.timedelta64(round(time_s * 1e9), "ns"))
+    for path, row in rows:
+        recording.log(path, row, strict=True)
 
 
 def _sample_batch(recording, samples, link_poses, objects, *, live=False):
     times = [sample["time_s"] for sample in samples]
-    data = _sample_data(samples, link_poses, objects)
     if live and len(samples) == 1:
-        recording.set_time(TIMELINE, duration=np.timedelta64(round(times[0] * 1e9), "ns"))
-        for path, values, write in data:
-            if write is _transforms:
-                pose = np.asarray(values[0], dtype=np.float64)
-                row = rr.Transform3D(translation=pose[:3, 3], quaternion=Rotation.from_matrix(pose[:3, :3]).as_quat())
-            else:
-                row = rr.Scalars(values[0])
-            recording.log(path, row, strict=True)
+        _log_rows(recording, times[0], _sample_rows(samples[0], link_poses[0], objects))
     else:
         indexes = _time(times)
-        for path, values, write in data:
+        for path, values, write in _sample_data(samples, link_poses, objects):
             write(recording, path, indexes, values)
 
 
@@ -436,21 +454,23 @@ def _joint_marker_frame(sample, poses, arm, anchors, active_arm):
 
 def _joint_markers(recording, samples, link_poses, anchors, active_arm, *, live=False):
     times = [sample["time_s"] for sample in samples]
+    if live and len(samples) == 1:
+        _log_rows(recording, times[0], _joint_marker_rows(samples[0], link_poses[0], anchors, active_arm))
+        return
     for arm, joints in anchors.items():
-        frames = [_joint_marker_frame(sample, poses, arm, joints, active_arm)
-                  for sample, poses in zip(samples, link_poses)]
-        path = f"world/joints/{arm}"
-        if live and len(samples) == 1:
-            positions, colors, labels = frames[0]
-            recording.set_time(TIMELINE, duration=np.timedelta64(round(times[0] * 1e9), "ns"))
-            recording.log(path, rr.Points3D.from_fields(positions=positions, colors=colors, labels=labels), strict=True)
-        else:
-            positions, colors, labels = zip(*frames)
-            columns = rr.Points3D.columns(
-                positions=np.concatenate(positions), colors=np.concatenate(colors),
-                labels=[label for frame in labels for label in frame],
-            ).partition([len(joints)] * len(samples))
-            recording.send_columns(path, indexes=_time(times), columns=columns, strict=True)
+        positions, colors, labels = zip(*(_joint_marker_frame(sample, poses, arm, joints, active_arm)
+                                          for sample, poses in zip(samples, link_poses)))
+        columns = rr.Points3D.columns(
+            positions=np.concatenate(positions), colors=np.concatenate(colors),
+            labels=[label for frame in labels for label in frame],
+        ).partition([len(joints)] * len(samples))
+        recording.send_columns(f"world/joints/{arm}", indexes=_time(times), columns=columns, strict=True)
+
+
+def _joint_marker_rows(sample, poses, anchors, active_arm):
+    for arm, joints in anchors.items():
+        positions, colors, labels = _joint_marker_frame(sample, poses, arm, joints, active_arm)
+        yield f"world/joints/{arm}", rr.Points3D.from_fields(positions=positions, colors=colors, labels=labels)
 
 
 def _open_recording(recording_path, blueprint_path, connect_url, recording_id=None, *, batcher_config=None):
@@ -611,7 +631,7 @@ def _trail_segment(positions, key, pose):
     end = tuple(np.float32(row[3]) for row in pose[:3])
     start = positions.get(key)
     positions[key] = end
-    return (start, end) if start is not None else None
+    return (start, end) if start is not None and start != end else None
 
 
 def _trail_columns(stream, path, rows, color, *, label_objects=False):
@@ -690,6 +710,7 @@ class ControllerRecording:
         self._joint_anchors = {}
         self._active_arm = None
         self._last_sample = None
+        self._idle_rows = None
         self._locked_names = set()
         self._link_configuration = None
         self._last_link_poses = {}
@@ -704,7 +725,7 @@ class ControllerRecording:
         previous = self._objects or {}
         stream = self._stream
         if first:
-            ranges = _fixed_ranges(samples, model)
+            ranges = _fixed_ranges(samples, model, styles)
             # Session axes stay fixed as motion clips and scene objects are added.
             ranges.update(position_error=(0., 0.6), orientation_error=(0., np.pi), plan=(-1.5, 64.5))
             view = _blueprint(trajectory["active_arm"], ranges, samples[0]["object_poses"], show_controller=True)
@@ -755,6 +776,7 @@ class ControllerRecording:
         _joint_markers(self._stream, samples, links, self._joint_anchors, self._active_arm, live=True)
         _write_trails(self._stream, samples, self._trail_positions)
         self._last_sample = samples[-1]
+        self._idle_rows = None
 
     def write_samples(self, samples, model):
         """Write telemetry at every sample and log action transitions."""
@@ -768,10 +790,17 @@ class ControllerRecording:
 
     def write_idle(self, time_s, model):
         """Sample the resting scene at the next simulator tick."""
-        sample = {**self._last_sample, "time_s": time_s, "action_index": -1, "locked_joints_rad": {}}
-        for arm in ARM_NAMES:
-            sample[arm] = {**sample[arm], "velocities_rad_s": [0.] * len(sample[arm]["positions_rad"])}
-        self._write_batch([sample], model)
+        if self._idle_rows is None:
+            sample = {**self._last_sample, "time_s": time_s, "action_index": -1, "locked_joints_rad": {}}
+            for arm in ARM_NAMES:
+                sample[arm] = {**sample[arm], "velocities_rad_s": [0.] * len(sample[arm]["positions_rad"])}
+            poses = self._link_poses(sample, model)
+            self._idle_rows = [(path, row) for path, row in _sample_rows(sample, poses, self._objects)
+                               if path != CLOCK_PATH]
+            self._idle_rows.extend(_joint_marker_rows(sample, poses, self._joint_anchors, self._active_arm))
+            self._locked_names = _joint_locks(self._stream, [sample], self._locked_names)
+        _log_rows(self._stream, time_s, self._idle_rows)
+        self._stream.log(CLOCK_PATH, rr.Scalars(time_s), strict=True)
 
     def note(self, time_s, message, *, idle=False):
         """Log a status and optionally mark motion idle while keeping command/model lanes."""
@@ -817,11 +846,11 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
 
     stream = _open_recording(recording_path, blueprint_path, connect_url)
     try:
-        view = _blueprint(trajectory["active_arm"], _fixed_ranges(samples, model), samples[0]["object_poses"])
+        styles = _object_styles(trajectory, scene)
+        view = _blueprint(trajectory["active_arm"], _fixed_ranges(samples, model, styles), samples[0]["object_poses"])
         view.save(APPLICATION_ID, blueprint_path)
         stream.send_blueprint(view, make_active=bool(connect_url), make_default=True)
         _static_recording(stream, trajectory)
-        styles = _object_styles(trajectory, scene)
         for object_id, style in styles.items():
             _log_object(stream, object_id, style, static=True)
         _log_samples(stream, samples, model, styles, trajectory, initialize=True)

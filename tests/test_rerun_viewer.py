@@ -38,7 +38,8 @@ def test_parallel_launches_share_one_viewer(tmp_path, monkeypatch):
             results = list(pool.map(viewer.ensure_viewer, [Path("/viewer")] * 6))
 
     assert results == [viewer.PROXY] * 6
-    assert launches == [["/viewer", "--bind", viewer.HOST, "--port", str(port)]]
+    assert launches == [["/viewer", "--bind", viewer.HOST, "--port", str(port),
+                         "--memory-limit", "2GiB", "--server-memory-limit", "128MiB", "--newest-first"]]
     assert json.loads((tmp_path / "viewer.json").read_text())["pid"] == 1234
 
 

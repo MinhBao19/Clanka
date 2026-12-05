@@ -82,7 +82,7 @@ def test_rerun_writes_columnar_trajectory_and_blueprint(tmp_path):
             [str(viewer), "rrd", "print", "-v", str(blueprint)],
             check=True, capture_output=True, text=True,
         ).stdout
-        assert layout.count("@ScalarAxis:range") == layout.count("@ScalarAxis:zoom_lock") == 8
+        assert layout.count("@ScalarAxis:range") == layout.count("@ScalarAxis:zoom_lock") == 9
         assert "@Background:kind" in layout
 
 
