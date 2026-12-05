@@ -14,8 +14,10 @@ Edits and completed commands update the session scene, and each new command
 starts from the previous simulated arm pose.
 The controller plays motion in real time in a background worker. You can
 close the browser while a command runs. Scene edits are available between runs.
-Use **Stop simulator** to shut down the simulator process. **Start simulator**
-launches a new process and resumes unfinished playback in the active recording.
+Use **Stop backend** to shut down the controller backend, simulator and telemetry.
+The panel stays available for **Start backend**, which loads the configured scene,
+homes both arms, and begins a new recording. Any active command ends at Stop.
+Previously written `.rrd` files are available in the recording output directory.
 
 Use `--no-window` to serve [the controller](http://127.0.0.1:8775/) without
 opening Firefox. The desktop panel uses `xprop` from `x11-utils`. Set
@@ -35,6 +37,8 @@ See the [decision model setup](../reasoning/README.md).
 
 Try `Wave the bottle around` or `Mix the contents of the glass`. Baxter
 lifts the chosen object, performs the gesture, and returns it to its starting pose.
+Use `Move the glass 10 cm left` for a relative move along the scene axes.
+Omit the distance to move 5 cm.
 
 The app streams to the shared `clanka` Rerun viewer on a graphical desktop.
 Rerun shows the robot, object poses and dimensions, joint data, tool targets,
@@ -45,10 +49,9 @@ Each controller instance streams to one active recording. **New recording**
 finishes that `.rrd` and starts a separate file from the current scene and
 arm pose. Use the recording picker to download any recording or its
 blueprint. The files and revision history are saved in `recordings/interface/`.
-Motion samples stream as they become due and contain only changed values.
-Live single-sample telemetry uses Rerun's row API, and multi-sample telemetry
-uses `send_columns` batches. While the simulator is idle, a clock update
-keeps the Rerun timeline advancing every 40 ms.
+Each simulator tick sends a full telemetry sample, including unchanged joint,
+tool, and object data. Live single-sample telemetry uses Rerun's row API,
+and multi-sample telemetry uses `send_columns`. Idle samples stream every 40 ms.
 Object and tool position trails show the five seconds leading up to the
 playback cursor. The recording preserves their full history for replay.
 

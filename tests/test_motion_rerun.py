@@ -9,7 +9,7 @@ pytest.importorskip("rerun")
 
 from rerun.chunk import RrdReader
 
-from motion.rerun_export import ControllerRecording, _scalars, _states, _transforms, export_rerun
+from motion.rerun_export import ControllerRecording, _sample_batch, _states, export_rerun
 
 
 class FakeBaxter:
@@ -117,32 +117,28 @@ def test_rerun_exports_controller_snapshot_without_objects(tmp_path):
         assert "[Controller]" in layout and "[/metadata/controller]" in layout
 
 
-def test_live_rerun_keeps_delta_timestamps_with_rows_and_columns(tmp_path):
+def test_live_rerun_keeps_repeated_samples_with_rows_and_columns(tmp_path):
     path = tmp_path / "live.rrd"
     recording = ControllerRecording(path, tmp_path / "live.rbl")
-    recording._live = True  # Exercise the live logger with a local file sink.
-    original_pose = np.eye(4)
-    moved_pose = original_pose.copy()
-    moved_pose[0, 3] = 0.5
+    pose = np.eye(4)
+    arm = {"positions_rad": [0.1] * 7, "velocities_rad_s": [0.] * 7, "gripper_open": 1.}
+    samples = [{"time_s": time, "left": arm, "right": arm, "tool_pose": pose, "tool_target": pose,
+                "action_index": -1, "locked_joints_rad": {}} for time in (0.04, 0.08, 0.12, 0.16)]
     try:
-        recording._write_changed("joints", [0.04], [[0.1, 0.2]], _scalars)
-        recording._write_changed("joints", [0.08, 0.12, 0.16], [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]], _scalars)
-        recording._write_changed("tool", [0.04], [original_pose], _transforms)
-        recording._write_changed("tool", [0.08, 0.12], [original_pose, moved_pose], _transforms)
-        recording.heartbeat(0.16, motion=True)
+        _sample_batch(recording._stream, samples[:1], [{}], {}, live=True)
+        _sample_batch(recording._stream, samples[1:], [{}] * 3, {}, live=True)
         recording.flush()
     finally:
         recording.close()
 
+    paths = {"/telemetry/baxter/right/positions", "/world/tool/achieved", "/telemetry/sim/clock"}
     rows = {}
     for chunk in RrdReader(path).stream():
-        if chunk.entity_path in ("/joints", "/tool", "/telemetry/sim/clock"):
+        if chunk.entity_path in paths:
             batch = chunk.to_record_batch()
             rows.setdefault(chunk.entity_path, []).extend(batch["sim_time"].cast("int64").to_pylist())
     assert {path: sorted(times) for path, times in rows.items()} == {
-        "/joints": [40_000_000, 120_000_000, 160_000_000],
-        "/tool": [40_000_000, 120_000_000],
-        "/telemetry/sim/clock": [160_000_000],
+        path: [40_000_000, 80_000_000, 120_000_000, 160_000_000] for path in paths
     }
 
 
@@ -170,7 +166,7 @@ def test_rerun_draws_joint_control_and_angles_on_baxter(tmp_path):
                 labels.setdefault(chunk.entity_path, {}).update(zip(times, batch["Points3D:labels"].to_pylist()))
                 colors.setdefault(chunk.entity_path, {}).update(zip(times, batch["Points3D:colors"].to_pylist()))
                 assert len(batch["Points3D:positions"][0].as_py()) == 7
-    assert len(labels["/world/joints/left"]) == 1
+    assert len(labels["/world/joints/left"]) == len(motion["samples"])
     assert all(label.endswith("· Hold") for label in labels["/world/joints/left"][0])
     spin = next(sample for sample in motion["samples"] if sample["phase"] == "spin")
     time_ns = round(spin["time_s"] * 1e9)

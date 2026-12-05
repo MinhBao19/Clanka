@@ -10,18 +10,20 @@ import subprocess
 import sys
 from contextlib import closing
 from http import HTTPStatus
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
-from motion.__main__ import VIEWER
 from reasoning.__main__ import HERE as REASONING_DIR, MAX_REQUEST_BYTES, load_provider_env
 
+from . import BLUEPRINT_NAME, RECORDING_NAME
 from .firefox import open_controller_window
-from .session import BLUEPRINT_NAME, RECORDING_NAME, ControllerSession
+from .lifecycle import BackendProcess, watch_panel
 
 
 HERE = Path(__file__).resolve().parent
+VIEWER = HERE.parent / "tools" / "rerun" / "view.sh"
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/window": ("window.html", "text/html; charset=utf-8"),
@@ -29,6 +31,13 @@ ASSETS = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 RECORDING_ROUTE = re.compile(r"/recordings/(?:(?P<id>[1-9][0-9]{0,8})/)?(?P<name>controller\.(?:rrd|rbl))")
+BACKEND_WRITES = {"/api/scene", "/api/run", "/api/recordings"}
+STOPPED_STATE = {
+    "revision": -1, "running": False, "backend_running": False, "backend_pid": None,
+    "simulation_running": False, "simulation_pid": None, "models": [],
+    "scene": {"frame_id": "", "objects": []}, "rerun": {"live": False, "recordings": []},
+    "last_event": {"kind": "backend", "status": "stopped", "message": "Backend stopped."},
+}
 
 
 class ControllerHandler(BaseHTTPRequestHandler):
@@ -145,7 +154,6 @@ class ControllerHandler(BaseHTTPRequestHandler):
         operation = {
             "/api/scene": controller.edit, "/api/run": controller.run,
             "/api/recordings": controller.new_recording,
-            "/api/simulation": controller.set_simulation,
         }.get(self.path)
         if operation is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Route not found."})
@@ -159,7 +167,7 @@ class ControllerHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.CONFLICT, {"error": "The controller is busy.", "state": controller.state})
             return
         try:
-            if controller.state["running"] and self.path != "/api/simulation":
+            if controller.state["running"]:
                 status = HTTPStatus.CONFLICT
                 response = {"error": "A simulation is running.", "state": controller.state}
             elif payload["revision"] != controller.state["revision"]:
@@ -167,7 +175,7 @@ class ControllerHandler(BaseHTTPRequestHandler):
                 response = {"error": "The scene changed. Review it and retry.", "state": controller.state}
             elif self.path == "/api/run" and not controller.state["simulation_running"]:
                 status = HTTPStatus.CONFLICT
-                response = {"error": "Start the simulator before running a command.", "state": controller.state}
+                response = {"error": "Restart the backend to run a command.", "state": controller.state}
             else:
                 status = HTTPStatus.OK
                 response = operation(payload)
@@ -180,12 +188,82 @@ class ControllerHandler(BaseHTTPRequestHandler):
         self._send_json(status, response)
 
 
+class PanelHandler(ControllerHandler):
+    """Serve the panel and route its requests to the current backend."""
+
+    def _proxy(self, port, path, payload=None):
+        with closing(HTTPConnection("127.0.0.1", port, timeout=65)) as connection:
+            try:
+                if payload is None:
+                    connection.request("GET", path)
+                else:
+                    connection.request("POST", path, json.dumps(payload), {"Content-Type": "application/json"})
+                response = connection.getresponse()
+            except (OSError, HTTPException):
+                if self.server.backend.port != port:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": "Backend stopped.", "state": STOPPED_STATE})
+                else:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"error": "Could not reach the backend."})
+                return
+            self._headers(response.status, response.headers["Content-Type"], response.headers["Content-Length"])
+            if disposition := response.headers.get("Content-Disposition"):
+                self.send_header("Content-Disposition", disposition)
+            self.end_headers()
+            try:
+                shutil.copyfileobj(response, self.wfile)
+            except (OSError, HTTPException):
+                self.close_connection = True
+
+    def do_GET(self):
+        if not self._local_request():
+            return
+        if self.path in ASSETS:
+            name, content_type = ASSETS[self.path]
+            self._send_file(HERE / name, content_type)
+        elif self.path == "/api/state" or RECORDING_ROUTE.fullmatch(self.path):
+            if port := self.server.backend.port:
+                self._proxy(port, self.path)
+            elif self.path == "/api/state":
+                self._send_json(HTTPStatus.OK, STOPPED_STATE)
+            else:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Recording not found."})
+        else:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Route not found."})
+
+    def do_POST(self):
+        if not self._local_request():
+            return
+        if self.path != "/api/backend" and self.path not in BACKEND_WRITES:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Route not found."})
+            return
+        try:
+            payload = self._read_payload()
+            if self.path == "/api/backend":
+                running = payload.get("running")
+                if type(running) is not bool:
+                    raise ValueError("Specify whether to start or stop the backend.")
+                port = self.server.backend.set_running(running)
+                if port is None:
+                    self._send_json(HTTPStatus.OK, STOPPED_STATE)
+                else:
+                    self._proxy(port, "/api/state")
+            elif port := self.server.backend.port:
+                self._proxy(port, self.path, payload)
+            else:
+                self._send_json(HTTPStatus.CONFLICT, {"error": "Start the backend first.", "state": STOPPED_STATE})
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except (OSError, RuntimeError) as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8775)
     parser.add_argument("--scene", type=Path, default=REASONING_DIR / "demo_scene.json")
     parser.add_argument("--output-dir", type=Path, default=Path("recordings/interface"))
     parser.add_argument("--arm", choices=("right", "left"), default="right")
+    parser.add_argument("--backend", type=int, metavar="PANEL_PID", help=argparse.SUPPRESS)
     parser.add_argument(
         "--window", action=argparse.BooleanOptionalAction, default=None,
         help="open a compact Firefox window (default on graphical desktops)",
@@ -196,30 +274,43 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        load_provider_env()
-        scene = json.loads(args.scene.read_text(encoding="utf-8"))
-        with ThreadingHTTPServer(("127.0.0.1", args.port), ControllerHandler) as server:
-            graphical = bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
-            connect = args.connect
-            if not args.record_only and connect is None and graphical:
-                connect = subprocess.check_output([VIEWER, "--ensure"], text=True, timeout=45).strip()
+        if args.backend is not None:
+            watch_panel(args.backend)
+            from .session import ControllerSession
+
+            load_provider_env()
+            scene = json.loads(args.scene.read_text(encoding="utf-8"))
             args.output_dir.mkdir(parents=True, exist_ok=True)
             output_dir = Path(mkdtemp(prefix="session-", dir=args.output_dir))
-            with closing(ControllerSession(scene, arm=args.arm, output_dir=output_dir, connect_url=connect)) as controller:
+            with (ThreadingHTTPServer(("127.0.0.1", args.port), ControllerHandler) as server,
+                  closing(ControllerSession(scene, arm=args.arm, output_dir=output_dir,
+                                            connect_url=args.connect)) as controller):
                 server.controller = controller
                 print(f"Baxter controller at http://127.0.0.1:{server.server_port}/", flush=True)
-                open_window = args.window if args.window is not None else graphical and not args.record_only
-                window = None
-                try:
-                    if open_window:
-                        try:
-                            window = open_controller_window(server.server_port)
-                        except OSError as exc:
-                            print(f"interface: could not open Firefox: {exc}", file=sys.stderr)
-                    server.serve_forever()
-                finally:
-                    if window is not None and window.poll() is None:
-                        window.terminate()
+                server.serve_forever()
+            return 0
+
+        graphical = bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
+        connect = args.connect
+        if not args.record_only and connect is None and graphical:
+            connect = subprocess.check_output([VIEWER, "--ensure"], text=True, timeout=45).strip()
+        with (ThreadingHTTPServer(("127.0.0.1", args.port), PanelHandler) as server,
+              closing(BackendProcess(args, connect)) as backend):
+            server.backend = backend
+            backend.set_running(True)
+            print(f"Baxter controller at http://127.0.0.1:{server.server_port}/", flush=True)
+            open_window = args.window if args.window is not None else graphical and not args.record_only
+            window = None
+            try:
+                if open_window:
+                    try:
+                        window = open_controller_window(server.server_port)
+                    except OSError as exc:
+                        print(f"interface: could not open Firefox: {exc}", file=sys.stderr)
+                server.serve_forever()
+            finally:
+                if window is not None and window.poll() is None:
+                    window.terminate()
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

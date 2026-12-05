@@ -5,14 +5,16 @@ from dataclasses import dataclass
 from math import isfinite
 from multiprocessing import get_context
 from multiprocessing.connection import wait
+from os import getpid
 from queue import Empty, Full
-from signal import SIGINT, SIG_IGN, signal
+from signal import SIGINT, SIGTERM, SIG_IGN, signal
 from threading import Event, Lock
 from time import monotonic
 
 from motion.kinematics import BaxterKinematics, MotionIKError
 from motion.trajectory import compile_trajectory
 
+from .lifecycle import die_with_parent
 
 IDLE_INTERVAL = 0.04
 BACKPRESSURE_RETRY = 0.01
@@ -40,7 +42,8 @@ def _send_error(control, exc):
     control.send((False, (kind, str(exc))))
 
 
-def _serve(arm, control, events, stop_reader):
+def _serve(arm, control, events, stop_reader, parent_pid):
+    die_with_parent(parent_pid, SIGTERM)
     signal(SIGINT, SIG_IGN)
     # Stop promptly even if the parent has stopped consuming playback events.
     events.cancel_join_thread()
@@ -70,11 +73,10 @@ def _serve(arm, control, events, stop_reader):
                             initial_positions_rad=positions, initial_gripper_open=gripper,
                         )
                     elif method == "play":
-                        times, cursor = args
+                        (times,) = args
                         start = monotonic()
-                        initial_time_s = times[max(0, cursor - 1)]
-                        playback = _Playback(tuple(start + (time_s - initial_time_s) for time_s in times), cursor)
-                        next_emit = playback.deadlines[cursor]
+                        playback = _Playback(tuple(start + (time_s - times[0]) for time_s in times), 0)
+                        next_emit = playback.deadlines[0]
                         result = None
                     else:
                         raise ValueError(f"Unknown simulation request {method}.")
@@ -116,7 +118,7 @@ class SimulationProcess:
         self._lock = Lock()
         self._close_lock = Lock()
         self._process = context.Process(
-            target=_serve, args=(arm, child_control, self._events, stop_reader),
+            target=_serve, args=(arm, child_control, self._events, stop_reader, getpid()),
             name="clanka-simulator", daemon=True,
         )
         try:
@@ -174,13 +176,13 @@ class SimulationProcess:
     def compile(self, actions, scene, *, initial_positions_rad=None, initial_gripper_open=1.0) -> dict:
         return self._request("compile", (actions, scene, initial_positions_rad, initial_gripper_open))
 
-    def play(self, samples, cursor: int = 0):
+    def play(self, samples):
         times = tuple(float(sample["time_s"]) for sample in samples)
-        if type(cursor) is not int or not 0 <= cursor < len(times):
-            raise ValueError("Playback must start at an existing sample.")
+        if not times:
+            raise ValueError("Playback needs at least one sample.")
         if times[0] < 0 or not all(map(isfinite, times)) or any(a >= b for a, b in zip(times, times[1:])):
             raise ValueError("Playback sample times must be finite, nonnegative and increasing.")
-        self._request("play", (times, cursor))
+        self._request("play", (times,))
 
     def read(self, timeout: float = POLL_INTERVAL):
         if not self._closing.is_set():

@@ -19,11 +19,10 @@ from motion.voxels import object_size_m
 from reasoning.__main__ import MODES, plan_request
 from reasoning.planner import RELATION_FIELDS, validate_scene
 
+from . import BLUEPRINT_NAME, RECORDING_NAME
 from .simulator import SimulationProcess
 
 
-RECORDING_NAME = "controller.rrd"
-BLUEPRINT_NAME = "controller.rbl"
 LOG = logging.getLogger(__name__)
 
 
@@ -70,9 +69,7 @@ class ControllerSession:
         self._pending = None
         self._clock_origin = monotonic()
         self._last_time_s = -1.0
-        self._paused_at = None
         self._stopping = Event()
-        self._wake = Event()
         self._worker = Thread(target=self._stream, name="clanka-simulation", daemon=True)
         scene = _normalize_scene(scene)
         self._recording_id = 1
@@ -89,16 +86,14 @@ class ControllerSession:
             raise
 
     def close(self):
-        with self.operations:
-            self._stopping.set()
-            with self.recording_access:
-                simulator, self._simulator = self._simulator, None
-            self._wake.set()
-            if simulator is not None:
-                simulator.close()
-            self._worker.join()
-            with self.recording_access:
-                self._recording.close()
+        self._stopping.set()
+        with self.recording_access:
+            simulator, self._simulator = self._simulator, None
+        if simulator is not None:
+            simulator.close()
+        self._worker.join()
+        with self.recording_access:
+            self._recording.close()
 
     def _recording_dir(self, recording_id):
         return self.output_dir / "recordings" / str(recording_id)
@@ -117,6 +112,7 @@ class ControllerSession:
     def recording_snapshot(self, recording_id=None):
         with ExitStack() as files:
             with self.recording_access:
+                self._check_open()
                 path = self.recording_file(RECORDING_NAME, recording_id)
                 if recording_id is None or recording_id == self._recording_id:
                     self._recording.flush()
@@ -143,8 +139,11 @@ class ControllerSession:
             staging.rename(self.output_dir / f"{revision:06d}")
 
     def _timeline_time(self, now):
-        elapsed = (now if self._paused_at is None else self._paused_at) - self._clock_origin
-        return max(elapsed, self._last_time_s + 1e-6)
+        return max(now - self._clock_origin, self._last_time_s + 1e-6)
+
+    def _check_open(self):
+        if self._stopping.is_set():
+            raise RuntimeError("The backend is shutting down.")
 
     def _record_snapshot(self, recording, trajectory, scene, event, revision, time_s):
         recording.begin(
@@ -161,6 +160,7 @@ class ControllerSession:
         revision = self.state["revision"] + 1
         with self._stage_trajectory(trajectory, revision):
             with self.recording_access:
+                self._check_open()
                 time_s = self._timeline_time(monotonic()) if revision else 0.0
                 self._last_time_s = time_s
                 self._arm_state = self._record_snapshot(self._recording, trajectory, scene, event, revision, time_s)
@@ -173,6 +173,7 @@ class ControllerSession:
         recording_id = self._recording_id + 1
         event = {"kind": "recording", "status": "success", "message": f"Recording {recording_id} started."}
         with self.recording_access:
+            self._check_open()
             directory = self._recording_dir(recording_id)
             directory.mkdir()
             recording = None
@@ -195,11 +196,8 @@ class ControllerSession:
             self._recording = recording
             self._recording_id = recording_id
             self._clock_origin = monotonic()
-            if self._paused_at is not None:
-                self._paused_at = self._clock_origin
             self._last_time_s = 0.
             state = self._set_state(revision, scene, event)
-        self._wake.set()
         return state
 
     def _set_state(self, revision, scene, event, *, running=False):
@@ -211,6 +209,8 @@ class ControllerSession:
         self.state = {
             "revision": revision,
             "running": running,
+            "backend_running": True,
+            "backend_pid": os.getpid(),
             "simulation_running": self._simulator is not None,
             "simulation_pid": self._simulator.pid if self._simulator is not None else None,
             "scene": scene,
@@ -227,58 +227,18 @@ class ControllerSession:
         }
         return self.state
 
-    def set_simulation(self, payload):
-        running = payload.get("running")
-        if type(running) is not bool:
-            raise ValueError("Specify whether the simulator should be running.")
-        if running == self.state["simulation_running"]:
-            return self.state
-        if running:
-            simulator = SimulationProcess(self.model.arm)
-            try:
-                with self.recording_access:
-                    if self._pending is not None:
-                        simulator.play(self._pending.trajectory["samples"], self._pending.cursor)
-                    self._clock_origin += monotonic() - self._paused_at
-                    self._paused_at = None
-                    self._simulator = simulator
-                    self._simulation_status("Simulator started.")
-            except BaseException:
-                simulator.close()
-                raise
-        else:
-            with self.recording_access:
-                simulator, self._simulator = self._simulator, None
-                self._paused_at = monotonic()
-                self._simulation_status("Simulator stopped.")
-            if simulator is not None:
-                simulator.close()
-        self._wake.set()
-        return self.state
-
-    def _simulation_status(self, message):
-        self.state = {
-            **self.state, "simulation_running": self._simulator is not None,
-            "simulation_pid": self._simulator.pid if self._simulator is not None else None,
-        }
-        try:
-            self._recording.note(self._last_time_s, message, hold_joints=self._simulator is None)
-            self._recording.flush(timeout_sec=0)
-        except (OSError, RuntimeError):
-            LOG.exception("Could not log the simulator status")
-
     def _queue(self, trajectory, scene, final_scene, event):
         revision = self.state["revision"] + 1
         start_event = {**event, "revision": revision, "status": "running", "message": "Simulating motion."}
         with self.recording_access:
+            self._check_open()
             if self._simulator is None:
                 raise RuntimeError("The simulator stopped before the motion could start.")
             with self._stage_trajectory(trajectory, revision):
                 playback = _Playback(trajectory, scene, final_scene, event, start_event)
-                self._simulator.play(trajectory["samples"], 0)
+                self._simulator.play(trajectory["samples"])
             self._pending = playback
             state = self._set_state(revision, scene, start_event, running=True)
-        self._wake.set()
         return state
 
     def _advance(self, job, now, start, end):
@@ -297,10 +257,8 @@ class ControllerSession:
         # A sink may accept part of the batch before it reports an error.
         self._last_time_s = batch[-1]["time_s"]
         self._recording.write_samples(batch, self._telemetry_model)
-        self._recording.heartbeat(self._last_time_s, motion=True)
         job.cursor = end
         if end < len(samples):
-            self._recording.flush(timeout_sec=0)
             return
 
         self._last_time_s += 1e-6
@@ -318,8 +276,7 @@ class ControllerSession:
                 self._advance(job, now, *sample_range)
             elif job is None and kind == "idle":
                 self._last_time_s = self._timeline_time(now)
-                self._recording.heartbeat(self._last_time_s)
-                self._recording.flush(timeout_sec=0)
+                self._recording.write_idle(self._last_time_s, self._telemetry_model)
         except Exception:
             LOG.exception("Simulation telemetry failed")
             if job is not None:
@@ -331,7 +288,6 @@ class ControllerSession:
                 try:
                     self._last_time_s = self._timeline_time(monotonic())
                     self._recording.note(self._last_time_s, failed["message"], idle=True)
-                    self._recording.flush(timeout_sec=0)
                 except Exception:
                     LOG.exception("Could not log the failed simulation")
 
@@ -340,24 +296,23 @@ class ControllerSession:
             with self.recording_access:
                 simulator = self._simulator
             if simulator is None:
-                self._wake.wait()
-                self._wake.clear()
-                continue
+                return
             try:
                 event = simulator.read(timeout=0.25)
             except (EOFError, OSError, ValueError):
                 event = None
             with self.recording_access:
-                if simulator is not self._simulator:
-                    continue
+                if self._stopping.is_set():
+                    return
                 if event is not None:
                     self._tick(event)
                     continue
                 if simulator.alive:
                     continue
                 self._simulator = None
-                self._paused_at = monotonic()
-                self._simulation_status("Simulator process exited.")
+                self._pending = None
+                event = {"kind": "backend", "status": "error", "message": "Simulator exited. Restart the backend."}
+                self._set_state(self.state["revision"], self.state["scene"], event)
             simulator.close()
 
     def edit(self, payload):

@@ -5,12 +5,15 @@ const coordinates = ["x", "y", "z", "roll", "pitch", "yaw"];
 const dimensions = ["size-x", "size-y", "size-z"];
 const degrees = 180 / Math.PI;
 const pollIntervalMs = 450;
+const idlePollIntervalMs = 2000;
 
 let state = null;
 let selectedId = null;
 let adding = false;
 let busy = false;
+let backendChanging = false;
 let requestInFlight = false;
+let stateRequest = null;
 let pollRequest = null;
 let pollTimer = null;
 let displayedPose = null;
@@ -48,26 +51,26 @@ function showMessage(message, kind = "") {
 }
 
 function editingLocked() {
-  return busy || !state || state.running === true;
+  return busy || backendChanging || !backendRunning() || state.running === true;
 }
 
-function simulationRunning() {
-  return state?.simulation_running !== false;
+function backendRunning() {
+  return state?.backend_running === true;
 }
 
 function updateControls() {
   const locked = editingLocked();
-  byId("run-fields").disabled = locked || !simulationRunning() || !state.models.some((model) => model.available);
+  byId("run-fields").disabled = locked || !state.simulation_running || !state.models.some((model) => model.available);
   byId("pose-fields").disabled = locked;
   byId("shuffle").disabled = locked || !state?.tabletop || !state.scene.objects.length;
   byId("add").disabled = locked;
   byId("new-recording").disabled = locked;
-  const toggle = byId("simulation-toggle");
-  const toggleLabel = simulationRunning() ? "Stop simulator" : "Start simulator";
-  toggle.disabled = busy || !state;
+  const toggle = byId("backend-toggle");
+  const toggleLabel = backendRunning() ? "Stop backend" : "Start backend";
+  toggle.disabled = backendChanging || !state;
   if (toggle.textContent !== toggleLabel) toggle.textContent = toggleLabel;
-  byId("refresh").disabled = busy;
-  byId("objects").disabled = busy || !state?.scene.objects.length;
+  byId("refresh").disabled = busy || backendChanging;
+  byId("objects").disabled = busy || backendChanging || !state?.scene.objects.length;
 }
 
 function drawModels() {
@@ -88,7 +91,7 @@ function drawModels() {
 function drawViewer() {
   const {live, recording_id, recordings = []} = state.rerun;
   byId("viewer-dot").dataset.live = String(live);
-  byId("viewer-label").textContent = live ? "Rerun streaming" : "Recordings only";
+  byId("viewer-label").textContent = !backendRunning() ? "Backend stopped" : live ? "Rerun streaming" : "Recordings only";
 
   const select = byId("recording-select");
   const activeLabel = Number.isInteger(recording_id) ? `Active #${recording_id}` : "Active recording";
@@ -157,14 +160,14 @@ function drawEditor() {
 
 function applyState(next, preferredId = selectedId) {
   const sceneChanged = busy || !state || next.revision !== state.revision
-    || next.running !== state.running || preferredId !== selectedId;
+    || next.backend_pid !== state.backend_pid || next.running !== state.running || preferredId !== selectedId;
   state = next;
   drawViewer();
   if (sceneChanged) {
     selectedId = state.scene.objects.find((object) => object.object_id === preferredId)?.object_id
       ?? state.scene.objects[0]?.object_id ?? null;
     adding = false;
-    byId("frame").textContent = `Frame ${state.scene.frame_id}`;
+    byId("frame").textContent = state.scene.frame_id ? `Frame ${state.scene.frame_id}` : "";
     drawModels();
     drawObjects();
     drawEditor();
@@ -173,6 +176,7 @@ function applyState(next, preferredId = selectedId) {
 }
 
 async function fetchState(path, message, body, preferredId) {
+  if (backendChanging) return;
   if (requestInFlight) {
     if (!pollRequest || message === undefined) return;
     pollRequest.abort();
@@ -180,16 +184,18 @@ async function fetchState(path, message, body, preferredId) {
   clearTimeout(pollTimer);
   requestInFlight = true;
   busy = message !== undefined;
-  pollRequest = busy ? null : new AbortController();
-  const signal = pollRequest?.signal;
+  stateRequest = new AbortController();
+  pollRequest = busy ? null : stateRequest;
+  const {signal} = stateRequest;
   const caller = busy ? document.activeElement : null;
   updateControls();
   if (busy) showMessage(message);
 
-  let delay = pollIntervalMs;
+  let delay = state?.running ? pollIntervalMs : idlePollIntervalMs;
   try {
     const response = await fetch(path, body === undefined ? { signal } : {
       method: "POST",
+      signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
@@ -201,9 +207,10 @@ async function fetchState(path, message, body, preferredId) {
     }
     if (path === "/api/recordings") byId("recording-select").value = "";
     applyState(payload, preferredId);
+    delay = state.running ? pollIntervalMs : idlePollIntervalMs;
     const event = payload.last_event;
-    if (!simulationRunning() && path !== "/api/scene") {
-      showMessage(payload.running ? "Simulator stopped. Command paused." : "Simulator stopped.", "stopped");
+    if (!backendRunning()) {
+      showMessage(event?.message || "Backend stopped.", "stopped");
     } else if (payload.running) {
       showMessage(event?.message || "Simulation running…", "running");
     } else {
@@ -218,9 +225,10 @@ async function fetchState(path, message, body, preferredId) {
     if (!signal?.aborted) {
       requestInFlight = false;
       busy = false;
+      stateRequest = null;
       pollRequest = null;
       updateControls();
-      if (state?.running && simulationRunning()) pollTimer = setTimeout(() => fetchState("/api/state"), delay);
+      pollTimer = setTimeout(() => fetchState("/api/state"), delay);
       if (caller && document.activeElement === document.body && caller !== document.body) {
         const objectSelect = byId("objects");
         const focus = caller.id === "delete" ? (objectSelect.disabled ? byId("add") : objectSelect) : caller;
@@ -233,12 +241,37 @@ async function fetchState(path, message, body, preferredId) {
 byId("refresh").addEventListener("click", () => fetchState("/api/state", "Refreshing the scene…"));
 byId("recording-select").addEventListener("change", drawRecordingLinks);
 
-byId("simulation-toggle").addEventListener("click", () => {
-  if (busy || !state) return;
-  const running = !simulationRunning();
-  fetchState("/api/simulation", running ? "Starting the simulator…" : "Stopping the simulator…", {
-    revision: state.revision, running,
-  });
+byId("backend-toggle").addEventListener("click", async () => {
+  if (backendChanging || !state) return;
+  const running = !backendRunning();
+  backendChanging = true;
+  clearTimeout(pollTimer);
+  stateRequest?.abort();
+  stateRequest = pollRequest = null;
+  requestInFlight = busy = false;
+  updateControls();
+  showMessage(running ? "Starting the backend…" : "Stopping the backend…");
+  try {
+    const response = await fetch("/api/backend", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ revision: state.revision, running }),
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || `Request failed (HTTP ${response.status}).`);
+    if (!payload.backend_running) {
+      byId("run-form").reset();
+      byId("recording-select").value = "";
+    }
+    applyState(payload);
+    showMessage(payload.last_event.message, payload.backend_running ? "success" : "stopped");
+  } catch (error) {
+    showMessage(error.message, "error");
+  } finally {
+    backendChanging = false;
+    updateControls();
+    pollTimer = setTimeout(() => fetchState("/api/state"), state?.running ? pollIntervalMs : idlePollIntervalMs);
+  }
 });
 
 byId("new-recording").addEventListener("click", () => {
@@ -248,7 +281,7 @@ byId("new-recording").addEventListener("click", () => {
 
 byId("run-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  if (editingLocked() || !simulationRunning()) return;
+  if (editingLocked() || !state.simulation_running) return;
   const command = byId("command").value.trim();
   if (!command) {
     showMessage("Enter a command to run.", "error");

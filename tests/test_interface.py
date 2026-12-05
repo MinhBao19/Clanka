@@ -142,6 +142,16 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     new_times = sorted(set(time for time, _ in idle_clock) - set(time for time, _ in first_clock))
     assert len(new_times) >= 6
     assert new_times[5] - new_times[0] < 500_000_000
+    idle_components = {
+        "/telemetry/baxter/right/positions": {"Scalars:scalars"},
+        "/telemetry/objects/glass_1/size_m": {"Scalars:scalars"},
+        "/world/objects/glass_1": {"Transform3D:translation"},
+    }
+    idle_rows = recorded_rows(idle_reader, idle_components)
+    assert set(idle_rows) == {(path, component) for path, components in idle_components.items() for component in components}
+    for observations in idle_rows.values():
+        assert {time for time, _ in observations} >= set(new_times)
+        assert all(value == observations[0][1] for _, value in observations)
     assert interface("/api/state") == initial
 
     test_part = {
@@ -180,12 +190,18 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     motion = trajectory(started, tmp_path / "recordings")
     arm = motion["active_arm"]
     positions = f"/telemetry/baxter/{arm}/positions"
+    metadata = "/metadata/controller"
     early_positions = []
     deadline = monotonic() + 3
     while len(early_positions) < 2 and monotonic() < deadline:
         sleep(0.2)
         live_reader = download_recording(interface, initial_recording, tmp_path / "playing.rrd")
-        early_positions = recorded_rows(live_reader, {positions: {"Scalars:scalars"}})[positions, "Scalars:scalars"]
+        live_rows = recorded_rows(live_reader, {positions: {"Scalars:scalars"}, metadata: {"TextDocument:text"}})
+        start_time = next((time for time, value in live_rows[metadata, "TextDocument:text"]
+                           if json.loads(value[0])["event"]["revision"] == started["revision"]), None)
+        if start_time is not None:
+            early_positions = [(time, value) for time, value in live_rows[positions, "Scalars:scalars"]
+                               if time >= start_time]
     assert 1 < len(early_positions) < len(motion["samples"])
     assert interface("/api/state")["running"]
     ran = completed_run(interface, started)
@@ -226,10 +242,33 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     trail_entities = ("/world/trails/objects", "/world/trails/tool_target", "/world/trails/tool_achieved")
     blueprint_reader = RrdReader(blueprint)
     trail_ranges = {}
+    views = {}
+    contents = {}
     for chunk in blueprint_reader.stream(store=blueprint_reader.blueprints()[0]):
+        batch = chunk.to_record_batch()
+        if "ViewBlueprint:display_name" in batch.schema.names:
+            views[chunk.entity_path] = (batch["ViewBlueprint:display_name"][0].as_py()[0],
+                                        batch["ViewBlueprint:space_origin"][0].as_py()[0])
+        if "ViewContents:query" in batch.schema.names:
+            contents[chunk.entity_path.removesuffix("/ViewContents")] = batch["ViewContents:query"][0].as_py()
         for entity in trail_entities:
             if chunk.entity_path.endswith(f"{entity}/visualizers"):
-                trail_ranges[entity] = chunk.to_record_batch()["VisibleTimeRanges:ranges"][0].as_py()
+                trail_ranges[entity] = batch["VisibleTimeRanges:ranges"][0].as_py()
+    recorded_paths = {chunk.entity_path for chunk in reader.stream()}
+    by_name = {}
+    for view, (name, origin) in views.items():
+        rules = [rule.replace("$origin", origin) for rule in contents[view]]
+        by_name[name] = set(rules)
+        for rule in rules:
+            base = rule.removesuffix("/**")
+            assert "*" not in base
+            if base == rule:
+                assert base in recorded_paths, (name, base)
+            else:
+                assert any(path == base or path.startswith(base + "/") for path in recorded_paths), (name, base)
+    assert by_name["Object sizes (m)"] == {"/telemetry/objects/**"}
+    assert by_name["Joint speed (rad/s)"] == {f"/telemetry/baxter/{arm}/velocities" for arm in ("left", "right")}
+    assert by_name["Grippers"] == {f"/telemetry/baxter/{arm}/gripper_open" for arm in ("left", "right")}
     assert trail_ranges == {
         path: [{"timeline": "sim_time", "range": {"start": -5_000_000_000, "end": 0}}]
         for path in trail_entities
@@ -247,7 +286,6 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     events = "/events/controller"
     commands = "/events/timeline/01_command"
     models = "/events/timeline/04_model"
-    metadata = "/metadata/controller"
     rows = recorded_rows(reader, {
         coaster: {"Clear:is_recursive", "Points3D:positions", "Transform3D:translation"},
         f"{coaster}/voxels": {"Mesh3D:vertex_positions"},
@@ -265,16 +303,17 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     })
     joint_times = sorted(time for time, _ in rows[positions, "Scalars:scalars"])
     assert len(set(joint_times)) == len(joint_times)
-    assert 1 < len(joint_times) <= len(motion["samples"])
     assert joint_times[0] == 0
-    assert len(rows[inactive_positions, "Scalars:scalars"]) == 1
+    assert joint_times == sorted(time for time, _ in rows[inactive_positions, "Scalars:scalars"])
     documents = [
         (time, json.loads(value[0])) for time, value in rows[metadata, "TextDocument:text"]
     ]
     by_revision = {document["event"]["revision"]: (time, document) for time, document in documents}
     started_time, run = by_revision[ran["revision"]]
     deleted_time, _ = by_revision[deleted["revision"]]
-    assert 0 < started_time <= joint_times[-1] < deleted_time
+    last_motion_time = started_time + round(motion["samples"][-1]["time_s"] * 1e9)
+    assert 0 < started_time < last_motion_time < deleted_time
+    assert len([time for time in joint_times if started_time <= time <= last_motion_time + 1]) == len(motion["samples"])
     assert (started_time, [command]) in rows[commands, "StateChange:state"]
     assert (started_time, ["offline"]) in rows[models, "StateChange:state"]
     assert run["event"]["command"] == command
@@ -294,16 +333,20 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     [(bounds_time, [half_sizes])] = rows[coaster_bounds, "Boxes3D:half_sizes"]
     assert bounds_time == 0 and [2 * value for value in half_sizes] == pytest.approx(size)
     assert not rows[coaster_bounds, "Transform3D:translation"]
-    assert rows[coaster_size, "Scalars:scalars"] == [(0, size)]
+    assert sorted(rows[coaster_size, "Scalars:scalars"]) == [(time, size) for time in joint_times if time < deleted_time]
     assert rows[coaster_size, "SeriesLines:names"] == [(0, ["X", "Y", "Z"])]
     assert rows[coaster, "Clear:is_recursive"] == [(deleted_time, [True])]
     assert rows[coaster_size, "Clear:is_recursive"] == [(deleted_time, [False])]
-    assert len(rows[coaster, "Transform3D:translation"]) == 1
-    trails = rows[trail_entities[0], "LineStrips3D:labels"]
-    part_time = next(time for time, labels in trails if "test_part" in labels)
-    assert part_time == by_revision[moved["revision"]][0]
+    assert sorted(time for time, _ in rows[coaster, "Transform3D:translation"]) == [
+        time for time in joint_times if time < deleted_time
+    ]
+    trails = dict(rows[trail_entities[0], "LineStrips3D:labels"])
+    part_time = by_revision[moved["revision"]][0]
+    part_index = trails[part_time].index("test_part")
+    start, end = dict(rows[trail_entities[0], "LineStrips3D:strips"])[part_time][part_index]
+    assert start != end
     assert deleted_time - part_time > 5_000_000_000  # the RRD retains older trail segments
-    assert any("glass_1" in labels for _, labels in trails)
+    assert any("glass_1" in labels for labels in trails.values())
     for entity in trail_entities:
         assert rows[entity, "LineStrips3D:strips"]
 
@@ -333,8 +376,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     active_rows = recorded_rows(active_reader, {
         positions: {"Scalars:scalars"}, metadata: {"TextDocument:text"}, **clock_columns,
     })
-    assert len(active_rows[positions, "Scalars:scalars"]) == 1
-    first_time, first_pose = active_rows[positions, "Scalars:scalars"][0]
+    first_time, first_pose = min(active_rows[positions, "Scalars:scalars"])
     assert first_time == 0 and first_pose == pytest.approx(motion["samples"][-1][arm]["positions_rad"])
     initial_time, document = active_rows[metadata, "TextDocument:text"][0]
     assert initial_time == 0 and json.loads(document[0])["scene"] == restarted["scene"]
@@ -418,86 +460,44 @@ def test_controller_instances_get_distinct_recordings(tmp_path):
     assert sorted(RrdReader(path).recordings()[0].recording_id for path in saved) == sorted(recording_ids)
 
 
-def test_interface_stops_and_resumes_the_same_simulation(interface, tmp_path):
+def test_interface_stops_the_backend_and_starts_a_clean_session(interface, tmp_path):
     initial = interface("/api/state")
-    assert initial["simulation_running"] and not initial["running"]
-    initial_pid = initial["simulation_pid"]
-    assert type(initial_pid) is int and initial_pid > 0
-    os.kill(initial_pid, 0)
-    clock = ("/telemetry/sim/clock", "Scalars:scalars")
-    joints = ("/telemetry/baxter/right/positions", "Scalars:scalars")
-    components = {path: {component} for path, component in (clock, joints)}
-    recording_path = tmp_path / "simulation.rrd"
+    assert initial["backend_running"] and initial["simulation_running"] and not initial["running"]
+    initial_recording = download_recording(interface, initial["rerun"], tmp_path / "initial.rrd")
+    edited = interface("/api/scene", {"revision": initial["revision"], "operation": "delete", "object_id": "bin_1"})
+    command = {"command": "Move the glass 10 cm left.", "mode": "offline"}
+    started = interface("/api/run", {"revision": edited["revision"], **command})
+    assert started["running"]
 
-    def capture(state):
-        reader = download_recording(interface, state["rerun"], recording_path)
-        rows = recorded_rows(reader, components)
-        return reader.recordings()[0].recording_id, {key: sorted(rows[key]) for key in (clock, joints)}
-
-    def toggle(state, running):
-        updated = interface("/api/simulation", {"revision": state["revision"], "running": running})
-        assert updated["simulation_running"] is running
-        for key in ("revision", "scene", "running", "rerun"):
-            assert updated[key] == state[key]
-        pid = updated["simulation_pid"]
-        if running:
-            assert type(pid) is int and pid > 0
-            os.kill(pid, 0)
-        else:
-            assert pid is None
-            with pytest.raises(ProcessLookupError):
-                os.kill(state["simulation_pid"], 0)
-        return updated
-
-    def wait_for_samples(state, key, current_count):
-        deadline = monotonic() + 4
-        while monotonic() < deadline:
-            _, rows = capture(state)
-            if len(rows[key]) > current_count:
-                return
-            sleep(0.15)
-        pytest.fail(f"Expected new samples at {key[0]}")
-
-    stopped = toggle(initial, False)
-    recording_id, idle_rows = capture(stopped)
-    sleep(0.3)  # Allow several idle heartbeats if the simulator is still running.
-    assert capture(stopped) == (recording_id, idle_rows)
+    with pytest.raises(HTTPError) as cross_origin:
+        interface("/api/backend", {"revision": initial["revision"], "running": False},
+                  headers={"Origin": "https://example.com"})
+    assert cross_origin.value.code == 403
+    stopped = interface("/api/backend", {"revision": initial["revision"], "running": False})
+    assert not stopped["backend_running"] and not stopped["simulation_running"] and not stopped["running"]
+    for key in ("backend_pid", "simulation_pid"):
+        assert stopped[key] is None
+        with pytest.raises(ProcessLookupError):
+            os.kill(initial[key], 0)
+    assert stopped["scene"]["objects"] == [] and stopped["rerun"]["recordings"] == []
+    assert b'id="backend-toggle"' in interface("/", raw=True)
     assert interface("/api/state") == stopped
-
-    command = {"command": "Move the glass to the coffee coaster.", "mode": "offline"}
     with pytest.raises(HTTPError) as disabled:
         interface("/api/run", {"revision": stopped["revision"], **command})
     with disabled.value as response:
         assert response.code == 409 and json.load(response)["state"] == stopped
 
-    resumed = toggle(stopped, True)
-    assert resumed["simulation_pid"] != initial_pid
-    wait_for_samples(resumed, clock, len(idle_rows[clock]))
-    started = interface("/api/run", {"revision": resumed["revision"], **command})
-    assert started["simulation_running"] and started["running"]
-    assert started["simulation_pid"] == resumed["simulation_pid"]
-    wait_for_samples(started, joints, len(idle_rows[joints]))
-
-    paused = toggle(started, False)
-    current_id, frozen_rows = capture(paused)
-    assert current_id == recording_id and len(frozen_rows[joints]) > len(idle_rows[joints])
-    sleep(0.6)  # Allow several playback ticks while stopped.
-    assert capture(paused) == (recording_id, frozen_rows)
-    assert interface("/api/state") == paused
-
-    resumed = toggle(paused, True)
-    assert resumed["simulation_pid"] not in (initial_pid, started["simulation_pid"])
-    finished = completed_run(interface, started)
-    assert finished["simulation_running"] and finished["revision"] == resumed["revision"]
-    assert finished["simulation_pid"] == resumed["simulation_pid"]
-    assert finished["last_event"]["status"] == "success"
-    assert finished["rerun"] == initial["rerun"]
-    assert scene_object(finished, "glass_1")["on_target_id"] == "coaster_1"
-    current_id, final_rows = capture(finished)
-    assert current_id == recording_id
-    assert final_rows[joints][:len(frozen_rows[joints])] == frozen_rows[joints]
-    motion = trajectory(finished, tmp_path / "recordings")
-    assert final_rows[joints][-1][1] == pytest.approx(motion["samples"][-1]["right"]["positions_rad"])
+    fresh = interface("/api/backend", {"revision": stopped["revision"], "running": True})
+    assert fresh["backend_running"] and fresh["simulation_running"] and not fresh["running"]
+    assert fresh["backend_pid"] != initial["backend_pid"] and fresh["simulation_pid"] != initial["simulation_pid"]
+    assert fresh["scene"] == initial["scene"] and fresh["revision"] == initial["revision"]
+    assert fresh["rerun"]["recording_id"] == 1
+    fresh_recording = download_recording(interface, fresh["rerun"], tmp_path / "fresh.rrd")
+    assert fresh_recording.recordings()[0].recording_id != initial_recording.recordings()[0].recording_id
+    joints = ("/telemetry/baxter/right/positions", "Scalars:scalars")
+    components = {joints[0]: {joints[1]}}
+    assert min(recorded_rows(fresh_recording, components)[joints]) == min(recorded_rows(initial_recording, components)[joints])
+    assert interface("/api/state")["backend_pid"] == fresh["backend_pid"]
 
 
 def test_interface_rejects_stale_and_invalid_mutations(interface):
