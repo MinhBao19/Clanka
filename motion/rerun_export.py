@@ -3,7 +3,9 @@
 import json
 from datetime import timedelta
 from pathlib import Path
-from time import time_ns
+from threading import Event, Thread
+from time import monotonic, time_ns
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import numpy as np
@@ -22,6 +24,10 @@ ROBOT_TRANSFORMS_PATH = "world/robot_transforms"
 BATCH_SIZE = 256
 LIVE_HISTORY_S = 30
 LIVE_FLUSH_INTERVAL = timedelta(milliseconds=65)
+LIVE_SAMPLE_WINDOW = 12
+LIVE_BATCH_S = 0.055
+VIEWER_POLL_S = 0.12
+LIVE_ACK_TIMELINE = "live_sample"
 ARM_NAMES = ("left", "right")
 ARM_PALETTE = [(91, 155, 241), (250, 156, 76), (85, 202, 168), (194, 129, 238),
                (239, 103, 123), (223, 203, 81), (131, 191, 87)]
@@ -412,7 +418,7 @@ def _log_rows(recording, time_s, rows):
         recording.log(path, row, strict=True)
 
 
-def _sample_batch(recording, samples, link_poses, objects, *, live=False):
+def _sample_batch(recording, samples, link_poses, objects, *, live=False, include_clock=True):
     times = [sample["time_s"] for sample in samples]
     if live and len(samples) == 1:
         poses = link_poses[0] if link_poses is not None else None
@@ -420,7 +426,8 @@ def _sample_batch(recording, samples, link_poses, objects, *, live=False):
     else:
         indexes = _time(times)
         for path, values, write in _sample_data(samples, link_poses, objects):
-            write(recording, path, indexes, values)
+            if include_clock or path != CLOCK_PATH:
+                write(recording, path, indexes, values)
 
 
 def _joint_locks(recording, samples, previous):
@@ -523,7 +530,7 @@ def _open_recording(recording_path, blueprint_path, connect_url, recording_id=No
 
 
 class _ControllerOutput:
-    """Send every sample live and batch the same data into the RRD."""
+    """Send recording context to both sinks and keep archive and live telemetry independent."""
 
     def __init__(self, recording_path, blueprint_path, connect_url, recording_id):
         self.archive = _open_recording(
@@ -574,6 +581,73 @@ class _ControllerOutput:
         finally:
             if self.live is not None:
                 self.live.disconnect()
+
+
+class _ViewerProgress:
+    """Read the viewer's ingested time range independently of the file writer."""
+
+    def __init__(self, url, recording_id):
+        self.acknowledged = 0
+        self._stop = Event()
+        self._thread = Thread(target=self._poll, args=(url, f"Recording:{APPLICATION_ID}:{recording_id}"),
+                              daemon=True, name="clanka-viewer-progress")
+        self._thread.start()
+
+    def _poll(self, url, store_id):
+        from rerun.experimental import ViewerClient
+
+        client = None
+        while not self._stop.is_set():
+            try:
+                if client is None:
+                    client = ViewerClient.connect(url)
+                state = client.get_state()
+                for store in state.recordings:
+                    if store.store_id == store_id:
+                        for timeline in store.timelines:
+                            if timeline.name == LIVE_ACK_TIMELINE and timeline.end is not None:
+                                self.acknowledged = max(self.acknowledged, timeline.end)
+            except (OSError, RuntimeError, ValueError):
+                pass  # The live window stays bounded when the viewer cannot answer.
+            self._stop.wait(VIEWER_POLL_S)
+
+    def close(self):
+        # get_state has a 15 s SDK deadline. Closing a session must not wait for it.
+        self._stop.set()
+
+
+class _LiveTelemetryWindow:
+    """Bound unacknowledged samples and keep the latest unsent state during a stall."""
+
+    def __init__(self, progress):
+        self.progress = progress
+        self.sent = 0
+        self.pending = []
+        self.last_send = None
+        self.skipped = False
+
+    def take(self, frames, *, force=False):
+        self.pending.extend(frames)
+        if not self.pending:
+            return [], False
+        outstanding = self.sent - self.progress.acknowledged if self.progress else 0
+        available = max(0, LIVE_SAMPLE_WINDOW - outstanding) if self.progress else len(self.pending)
+        if self.skipped or available == 0:
+            self.pending[:] = self.pending[-1:]
+            self.skipped = True
+        elif len(self.pending) > available:
+            self.pending[:] = self.pending[-available:]
+            self.skipped = True
+        now = monotonic()
+        if available == 0 or (not force and not self.skipped and len(self.pending) < BATCH_SIZE
+                              and self.last_send is not None
+                              and now - self.last_send < LIVE_BATCH_S):
+            return [], False
+        batch, self.pending = self.pending, []
+        self.sent += len(batch)
+        gap, self.skipped = self.skipped, False
+        self.last_send = now
+        return batch, gap
 
 
 def _static_recording(stream, trajectory, *, controller=False):
@@ -725,7 +799,18 @@ class ControllerRecording:
     """Append motion and scene revisions to one Rerun store and timeline."""
 
     def __init__(self, recording_path: Path, blueprint_path: Path, connect_url: str | None = None):
-        self._stream = _ControllerOutput(recording_path, blueprint_path, connect_url, uuid4())
+        recording_id = uuid4()
+        self._stream = _ControllerOutput(recording_path, blueprint_path, connect_url, recording_id)
+        self._window = None
+        if connect_url:
+            endpoint = urlsplit(connect_url)
+            # Custom sinks may be ordinary gRPC proxies without a viewer-control service.
+            managed = endpoint.hostname in {"127.0.0.1", "localhost", "::1"} and endpoint.port == 9877
+            progress = _ViewerProgress(connect_url, recording_id) if managed else None
+            self._window = _LiveTelemetryWindow(progress)
+        self._live_trails = {}
+        self._live_locks = set()
+        self._idle_sample = None
         self._blueprint_path = blueprint_path
         self._live = bool(connect_url)
         self._next_time = 0.0
@@ -752,6 +837,12 @@ class ControllerRecording:
         first = self._objects is None
         previous = self._objects or {}
         stream = self._stream
+        if not first and self._window is not None:
+            self._send_live([], force=True)
+            # A pending frame belongs to the old object set and must not be applied after this edit.
+            if self._window.pending:
+                self._window.pending.clear()
+                self._window.skipped = True
         if first:
             ranges = _fixed_ranges(samples, model, styles)
             # Session axes stay fixed as motion clips and scene objects are added.
@@ -769,6 +860,7 @@ class ControllerRecording:
             stream.log(path, rr.Clear(recursive=True))
             stream.log(_object_size_path(object_id), rr.Clear())
             self._trail_positions.pop((OBJECT_TRAILS, object_id), None)
+            self._live_trails.pop((OBJECT_TRAILS, object_id), None)
         for object_id, style in styles.items():
             if style != previous.get(object_id):
                 _log_object(stream, object_id, style, static=False)
@@ -787,6 +879,7 @@ class ControllerRecording:
         if controller.get("operation") == "shuffle":
             for object_id in styles:
                 self._trail_positions.pop((OBJECT_TRAILS, object_id), None)
+                self._live_trails.pop((OBJECT_TRAILS, object_id), None)
 
     def _link_poses(self, sample, model):
         positions = tuple(tuple(sample[arm]["positions_rad"]) for arm in ARM_NAMES)
@@ -797,17 +890,50 @@ class ControllerRecording:
             self._link_configuration = configuration
         return self._last_link_poses
 
-    def _write_batch(self, samples, model):
+    def _send_live(self, frames, *, force=False, replay=False):
+        if self._window is None:
+            return
+        if replay:
+            # An explicit finite replay must include its history, even when submitted faster than wall time.
+            batch = [*self._window.pending, *frames]
+            self._window.pending.clear()
+            self._window.sent += len(batch)
+            gap, self._window.skipped = self._window.skipped, False
+        else:
+            batch, gap = self._window.take(frames, force=force)
+        if not batch:
+            return
+        if gap:
+            self._live_trails.clear()  # Avoid drawing a straight line across a gap in reception.
+        samples, links = zip(*batch)
+        stream = self._stream.live
+        times = [sample["time_s"] for sample in samples]
+        _write_robot_transforms(stream, times, _robot_transform_columns(links))
+        _sample_batch(stream, samples, None, self._objects, include_clock=False)
+        self._live_locks = _joint_locks(stream, samples, self._live_locks)
+        _joint_markers(stream, samples, links, self._joint_anchors, self._active_arm)
+        _write_trails(stream, samples, self._live_trails)
+        # This sequence advances only after the telemetry for these samples has been sent.
+        # Later event timestamps cannot accidentally acknowledge a missing frame.
+        indexes = _time(times)
+        if self._window.progress is not None:
+            sent = self._window.sent
+            indexes.append(rr.TimeColumn(LIVE_ACK_TIMELINE, sequence=range(sent - len(batch) + 1, sent + 1)))
+        _scalars(stream, CLOCK_PATH, indexes, times)
+
+    def _write_batch(self, samples, model, *, replay=False):
         links = [self._link_poses(sample, model) for sample in samples]
-        _write_robot_transforms(self._stream, [sample["time_s"] for sample in samples], _robot_transform_columns(links))
-        _sample_batch(self._stream, samples, None, self._objects, live=True)
-        self._locked_names = _joint_locks(self._stream, samples, self._locked_names)
-        _joint_markers(self._stream, samples, links, self._joint_anchors, self._active_arm, live=True)
-        _write_trails(self._stream, samples, self._trail_positions)
+        archive = self._stream.archive
+        _write_robot_transforms(archive, [sample["time_s"] for sample in samples], _robot_transform_columns(links))
+        _sample_batch(archive, samples, None, self._objects, live=True)
+        self._locked_names = _joint_locks(archive, samples, self._locked_names)
+        _joint_markers(archive, samples, links, self._joint_anchors, self._active_arm, live=True)
+        _write_trails(archive, samples, self._trail_positions)
+        self._send_live(zip(samples, links), replay=replay)
         self._last_sample = samples[-1]
         self._idle_rows = None
 
-    def write_samples(self, samples, model):
+    def write_samples(self, samples, model, *, replay=False):
         """Write telemetry at every sample and log action transitions."""
         if self._objects is None:
             raise RuntimeError("begin must precede controller samples")
@@ -815,7 +941,7 @@ class ControllerRecording:
             batch = samples[start:start + BATCH_SIZE]
             self._last_event = _events(self._stream, batch, self._last_event)
             _states(self._stream, batch, self._commands, self._last_states)
-            self._write_batch(batch, model)
+            self._write_batch(batch, model, replay=replay)
 
     def write_idle(self, time_s, model):
         """Sample the resting scene at the next simulator tick."""
@@ -828,10 +954,15 @@ class ControllerRecording:
             self._idle_rows = [(path, row) for path, row in _sample_rows(sample, None, self._objects)
                                if path != CLOCK_PATH]
             self._idle_rows.extend(_joint_marker_rows(sample, poses, self._joint_anchors, self._active_arm))
-            self._locked_names = _joint_locks(self._stream, [sample], self._locked_names)
-        _write_robot_transforms(self._stream, [time_s], self._idle_transforms)
-        _log_rows(self._stream, time_s, self._idle_rows)
-        self._stream.log(CLOCK_PATH, rr.Scalars(time_s), strict=True)
+            self._locked_names = _joint_locks(self._stream.archive, [sample], self._locked_names)
+            self._idle_sample = sample, poses
+        archive = self._stream.archive
+        _write_robot_transforms(archive, [time_s], self._idle_transforms)
+        _log_rows(archive, time_s, self._idle_rows)
+        archive.log(CLOCK_PATH, rr.Scalars(time_s), strict=True)
+        if self._window is not None:
+            sample, poses = self._idle_sample
+            self._send_live([({**sample, "time_s": time_s}, poses)])
 
     def note(self, time_s, message, *, idle=False):
         """Log a status and optionally mark motion idle while keeping command/model lanes."""
@@ -845,6 +976,7 @@ class ControllerRecording:
                     self._last_states[name] = state
 
     def flush(self, *, timeout_sec=15):
+        self._send_live([], force=True)
         self._stream.flush(timeout_sec=timeout_sec)
 
     def append(self, trajectory, scene, model, *, controller):
@@ -853,12 +985,17 @@ class ControllerRecording:
         if not samples:
             raise ValueError("cannot append a Rerun recording without trajectory samples")
         self.begin(trajectory, scene, model, controller=controller, time_s=samples[0]["time_s"])
-        self.write_samples(samples, model)
+        self.write_samples(samples, model, replay=True)
         self.flush()
         self._next_time = samples[-1]["time_s"] + 1 / trajectory.get("sample_hz", 30)
 
     def close(self):
-        self._stream.disconnect()
+        try:
+            self._send_live([], force=True)
+        finally:
+            if self._window is not None and self._window.progress is not None:
+                self._window.progress.close()
+            self._stream.disconnect()
 
 
 def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,

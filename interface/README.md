@@ -61,10 +61,15 @@ Each controller instance streams to one active recording. **New recording**
 finishes that `.rrd` and starts a separate file from the current scene and
 arm pose. Use the recording picker to download any recording or its
 blueprint. The files and revision history are saved in `recordings/interface/`.
-Each simulator tick records a full telemetry sample, including unchanged joint,
-tool, and object data. Idle samples are taken every 40 ms. The live stream
-groups rows for up to 65 ms, and the file writer batches them separately.
-Each tick sends the robot's named body transforms together in one Rerun chunk.
+The RRD stores every simulator tick, including unchanged joint, tool, and
+object data. Idle samples are taken every 40 ms. The controller checks how far
+the shared viewer has read before sending more live telemetry. If the viewer
+stalls while covered or minimized, the controller keeps the latest pending
+pose and sends it when the viewer catches up. Replay the RRD for every sample
+from that interval. Commands and action transitions are logged throughout.
+This applies to the shared local viewer on port 9877. Custom gRPC proxies
+receive the full stream. If you close and relaunch the viewer, **New recording**
+opens a fresh live connection and keeps the previous RRD available for replay.
 The live plots and action timeline query the 30 seconds leading up to the cursor.
 Object and tool position trails show the five seconds leading up to the
 playback cursor. The recording preserves their full history for replay.

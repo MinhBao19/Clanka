@@ -1,6 +1,7 @@
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -10,6 +11,127 @@ pytest.importorskip("rerun")
 from rerun.chunk import RrdReader
 
 from motion.rerun_export import ControllerRecording, _sample_batch, _states, export_rerun
+
+
+def test_live_window_limits_backlog_and_recovers_at_latest_pose(tmp_path, monkeypatch):
+    import rerun as rr
+    from motion import rerun_export as exporter
+    from motion.kinematics import BaxterKinematics
+    from motion.trajectory import compile_trajectory
+
+    now = [0.]
+    monkeypatch.setattr(exporter, "monotonic", lambda: now[0])
+    progress = SimpleNamespace(acknowledged=0, close=lambda: None)
+    monkeypatch.setattr(exporter, "_ViewerProgress", lambda url, recording_id: progress)
+    live_path = tmp_path / "preview.rrd"
+    monkeypatch.setattr(rr, "GrpcSink", lambda url: rr.FileSink(live_path))
+    archive_path = tmp_path / "full.rrd"
+    output = ControllerRecording(archive_path, tmp_path / "view.rbl", "rerun+http://127.0.0.1:9877/proxy")
+    robot = BaxterKinematics()
+    scene = {"frame_id": "base", "objects": []}
+    trajectory = compile_trajectory([], scene, robot)
+    samples = trajectory["samples"]
+    try:
+        output.begin(trajectory, scene, robot, controller={"message": "test"}, time_s=0.)
+        output.write_samples(samples, robot)
+        expected = [0]
+        for tick in range(1, 101):
+            now[0] = tick * 0.04
+            output.write_idle(now[0], robot)
+            expected.append(round(now[0] * 1e9))
+        assert output._window.sent == exporter.LIVE_SAMPLE_WINDOW
+        assert len(output._window.pending) == 1
+        # Other timeline events and a jump in simulated time give no credit.
+        output.note(8000, "new command")
+        output.write_idle(8001., robot)
+        expected.append(8001_000_000_000)
+        progress.acknowledged = output._window.sent
+        output.write_idle(8002., robot)
+        expected.append(8002_000_000_000)
+        start = output._window.sent
+        # A healthy viewer sees every subsequent sample.
+        for tick in range(1, 21):
+            progress.acknowledged = output._window.sent
+            now[0] += .04
+            time_s = 8002 + tick * .04
+            output.write_idle(time_s, robot)
+            expected.append(round(time_s * 1e9))
+        output.flush()
+        assert output._window.sent == start + 20
+    finally:
+        output.close()
+
+    def clock_frames(path):
+        return [chunk.to_record_batch() for chunk in RrdReader(path).stream()
+                if chunk.entity_path == "/telemetry/sim/clock" and
+                "Scalars:scalars" in chunk.to_record_batch().schema.names]
+
+    def times(frames):
+        return sorted(t for frame in frames for t in frame["sim_time"].cast("int64").to_pylist())
+
+    archived = clock_frames(archive_path)
+    preview = clock_frames(live_path)
+    assert times(archived) == expected
+    assert all(exporter.LIVE_ACK_TIMELINE not in f.schema.names for f in archived)
+    assert times(preview)[-21:] == expected[-21:]
+    assert len(times(preview)) < len(expected)
+    assert max(f.num_rows for f in preview) >= 2
+    markers = sorted(n for f in preview for n in f[exporter.LIVE_ACK_TIMELINE].to_pylist())
+    assert markers == list(range(1, len(markers) + 1))
+    assert any(chunk.entity_path == "/events/controller" and
+               any("new command" in values for values in chunk.to_record_batch()["TextLog:text"].to_pylist())
+               for chunk in RrdReader(live_path).stream())
+
+
+def test_custom_proxy_and_live_gate_on_oversized_runtime_batches(monkeypatch):
+    from motion import rerun_export as exporter
+
+    monkeypatch.setattr(exporter, "monotonic", lambda: 1.)
+    batch = [({"time_s": float(i)}, None) for i in range(80)]
+    for progress in (None, SimpleNamespace(acknowledged=0)):
+        window = exporter._LiveTelemetryWindow(progress)
+        frames, gap = window.take(batch)
+        if progress is None:
+            assert frames == batch and not gap
+            assert window.take(batch, force=True) == (batch, False)
+        else:
+            assert frames == batch[-exporter.LIVE_SAMPLE_WINDOW:] and gap
+            assert window.take(batch, force=True) == ([], False)
+
+    def unexpected_monitor(*args):
+        pytest.fail("remote proxy shouldn't be polled through viewer control")
+
+    monkeypatch.setattr(exporter, "_ViewerProgress", unexpected_monitor)
+    monkeypatch.setattr(exporter, "_ControllerOutput", lambda *args: None)
+    custom = ControllerRecording(None, None, "rerun+https://remote.example:9877/proxy")
+    assert custom._window.progress is None
+
+
+def test_explicit_replay_preserves_all_live_samples(tmp_path, monkeypatch):
+    import rerun as rr
+    from motion import rerun_export as exporter
+    from motion.kinematics import BaxterKinematics
+    from motion.trajectory import compile_trajectory
+
+    live = tmp_path / "finite.rrd"
+    monkeypatch.setattr(rr, "GrpcSink", lambda url: rr.FileSink(live))
+    progress = SimpleNamespace(acknowledged=0, close=lambda: None)
+    monkeypatch.setattr(exporter, "_ViewerProgress", lambda url, recording_id: progress)
+    recording = ControllerRecording(tmp_path / "archive.rrd", tmp_path / "blueprint.rbl",
+                                    "rerun+http://127.0.0.1:9877/proxy")
+    model = BaxterKinematics()
+    scene = {"frame_id": "base", "objects": []}
+    trajectory = compile_trajectory([], scene, model)
+    initial = trajectory["samples"][0]
+    count = 3 * exporter.LIVE_SAMPLE_WINDOW
+    trajectory["samples"] = [{**initial, "time_s": i / 25} for i in range(count)]
+    try:
+        recording.append(trajectory, scene, model, controller={"message": "Replay"})
+    finally:
+        recording.close()
+    times = [t for chunk in RrdReader(live).stream() if chunk.entity_path == "/telemetry/sim/clock"
+             for t in chunk.to_record_batch()["sim_time"].cast("int64").to_pylist()]
+    assert sorted(times) == [i * 40_000_000 for i in range(count)]
 
 
 class FakeBaxter:
