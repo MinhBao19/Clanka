@@ -56,7 +56,7 @@ function updateControls() {
   byId("pose-fields").disabled = locked;
   byId("add").disabled = locked;
   byId("refresh").disabled = busy;
-  for (const button of byId("objects").querySelectorAll("button")) button.disabled = busy;
+  byId("objects").disabled = busy || !state?.scene.objects.length;
 }
 
 function drawModels() {
@@ -87,38 +87,27 @@ function drawViewer() {
 }
 
 function drawObjects() {
-  byId("empty-list").hidden = state.scene.objects.length > 0;
-  byId("empty-list").textContent = "The scene is empty.";
-  byId("objects").replaceChildren(...state.scene.objects.map((object) => {
-    const item = document.createElement("li");
-    const button = document.createElement("button");
-    const text = document.createElement("span");
-    const title = document.createElement("span");
-    const id = document.createElement("span");
-    button.type = "button";
-    button.className = "object-button";
-    button.dataset.id = object.object_id;
-    button.setAttribute("aria-pressed", String(!adding && selectedId === object.object_id));
-    title.className = "object-title";
-    title.textContent = object.display_label || object.tag;
-    id.className = "id";
-    id.textContent = object.object_id;
-    text.append(title, id);
-    button.append(text);
-    item.append(button);
-    return item;
-  }));
+  const select = byId("objects");
+  const options = state.scene.objects.map((object) => {
+    const label = object.display_label || object.tag;
+    const text = label === object.object_id ? label : `${label} · ${object.object_id}`;
+    return new Option(text, object.object_id);
+  });
+  if (adding || options.length === 0) {
+    const placeholder = new Option(adding ? "New object" : "No objects in the scene", "");
+    placeholder.disabled = true;
+    options.unshift(placeholder);
+  }
+  select.replaceChildren(...options);
+  select.value = adding ? "" : selectedId ?? "";
 }
 
 function drawEditor() {
   const object = selectedObject();
   const showing = adding || Boolean(object);
-  byId("empty-editor").hidden = showing;
   byId("object-form").hidden = !showing;
   if (!showing) return;
 
-  byId("editor-title").textContent = adding ? "New object" : "Object pose";
-  byId("selected-id").textContent = adding ? "" : object.object_id;
   byId("identity").hidden = !adding;
   byId("size-fields").hidden = !adding;
   byId("size-fields").open = false;
@@ -189,9 +178,8 @@ async function fetchState(path, message, body, preferredId) {
     updateControls();
     if (state?.running) pollTimer = setTimeout(() => fetchState("/api/state"), delay);
     if (caller && document.activeElement === document.body && caller !== document.body) {
-      const focus = caller?.id === "delete"
-        ? byId("objects").querySelector('[aria-pressed="true"]') || byId("add")
-        : caller;
+      const objectSelect = byId("objects");
+      const focus = caller.id === "delete" ? (objectSelect.disabled ? byId("add") : objectSelect) : caller;
       if (focus?.isConnected && !focus.matches(":disabled")) focus.focus();
     }
   }
@@ -213,14 +201,12 @@ byId("run-form").addEventListener("submit", (event) => {
   });
 });
 
-byId("objects").addEventListener("click", (event) => {
-  const button = event.target.closest("button[data-id]");
-  if (!button || busy) return;
-  selectedId = button.dataset.id;
+byId("objects").addEventListener("change", (event) => {
+  if (busy || !event.target.value) return;
+  selectedId = event.target.value;
   adding = false;
   drawObjects();
   drawEditor();
-  byId("objects").querySelector('[aria-pressed="true"]').focus();
 });
 
 byId("add").addEventListener("click", () => {

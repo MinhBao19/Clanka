@@ -115,6 +115,7 @@ def completed_run(request, started):
 
 def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     assert b"<html" in interface("/", raw=True)
+    assert b'<iframe src="/"' in interface("/window", raw=True)
     initial = interface("/api/state")
     models = {model["id"]: model["available"] for model in initial["models"]}
     assert set(models) == {"offline", "jev", "openai"}

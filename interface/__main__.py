@@ -16,12 +16,14 @@ from tempfile import TemporaryDirectory, mkdtemp
 from motion.__main__ import VIEWER
 from reasoning.__main__ import HERE as REASONING_DIR, MAX_REQUEST_BYTES, load_provider_env
 
+from .firefox import open_controller_window
 from .session import BLUEPRINT_NAME, RECORDING_NAME, ControllerSession
 
 
 HERE = Path(__file__).resolve().parent
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/window": ("window.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
@@ -165,6 +167,10 @@ def main(argv=None):
     parser.add_argument("--scene", type=Path, default=REASONING_DIR / "demo_scene.json")
     parser.add_argument("--output-dir", type=Path, default=Path("recordings/interface"))
     parser.add_argument("--arm", choices=("right", "left"), default="right")
+    parser.add_argument(
+        "--window", action=argparse.BooleanOptionalAction, default=None,
+        help="open a compact Firefox window (default on graphical desktops)",
+    )
     delivery = parser.add_mutually_exclusive_group()
     delivery.add_argument("--connect", help="stream to an existing Rerun proxy URL")
     delivery.add_argument("--record-only", action="store_true", help="write recordings without a viewer")
@@ -174,15 +180,27 @@ def main(argv=None):
         load_provider_env()
         scene = json.loads(args.scene.read_text(encoding="utf-8"))
         with ThreadingHTTPServer(("127.0.0.1", args.port), ControllerHandler) as server:
+            graphical = bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
             connect = args.connect
-            if not args.record_only and connect is None and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+            if not args.record_only and connect is None and graphical:
                 connect = subprocess.check_output([VIEWER, "--ensure"], text=True, timeout=45).strip()
             args.output_dir.mkdir(parents=True, exist_ok=True)
             output_dir = Path(mkdtemp(prefix="session-", dir=args.output_dir))
             with closing(ControllerSession(scene, arm=args.arm, output_dir=output_dir, connect_url=connect)) as controller:
                 server.controller = controller
                 print(f"Baxter controller at http://127.0.0.1:{server.server_port}/", flush=True)
-                server.serve_forever()
+                open_window = args.window if args.window is not None else graphical and not args.record_only
+                window = None
+                try:
+                    if open_window:
+                        try:
+                            window = open_controller_window(server.server_port)
+                        except OSError as exc:
+                            print(f"interface: could not open Firefox: {exc}", file=sys.stderr)
+                    server.serve_forever()
+                finally:
+                    if window is not None and window.poll() is None:
+                        window.terminate()
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

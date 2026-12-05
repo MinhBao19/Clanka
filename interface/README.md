@@ -7,12 +7,18 @@ python -m pip install -r motion/requirements.txt
 python -m interface
 ```
 
-Open [the controller](http://127.0.0.1:8775/). Pick Offline, JEV, or ChatGPT,
-then enter a tabletop command. The controller runs the existing planner and
-Baxter motion compiler. Edits and completed commands update the session scene,
-and each new command starts from the previous simulated arm pose.
+On a Linux desktop with X11 or XWayland, the controller opens in a compact,
+borderless Firefox window. Pick Offline, JEV, or ChatGPT, then enter a tabletop
+command. The controller runs the existing planner and Baxter motion compiler.
+Edits and completed commands update the session scene, and each new command
+starts from the previous simulated arm pose.
 The controller plays motion in real time in a background worker. You can
 close the browser while a command runs. Scene edits are available between runs.
+
+Use `--no-window` to serve [the controller](http://127.0.0.1:8775/) without
+opening Firefox. The desktop panel uses `xprop` from `x11-utils`. Set
+`CLANKA_FIREFOX` to use a specific Firefox executable.
+Drag the strip at the top to move the window.
 
 Add an object by entering its ID, tag, and pose. Select an existing object to
 move or delete it. Position uses metres in the displayed scene frame. Roll,
