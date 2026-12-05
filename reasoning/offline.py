@@ -26,6 +26,8 @@ BIN_NAMES = {
     ("bin",), ("trash", "bin"), ("trash", "can"), ("garbage", "bin"),
     ("garbage", "can"), ("waste", "bin"), ("rubbish", "bin"),
 }
+GENERIC_GROUPS = {"item", "items", "object", "objects", "thing", "things", "stuff", "them"}
+EXCLUSION = re.compile(r"\s+(?:except(?:\s+for)?|but)(?:\s+|$)", re.IGNORECASE)
 
 
 def _words(value: str) -> tuple[str, ...]:
@@ -59,37 +61,91 @@ def _source_references(source: str, objects: list[dict]) -> list[tuple[str, ...]
     return [_noun_phrase(part) for part in parts]
 
 
-def _parse_command(
-    command: str, objects: list[dict]
-) -> tuple[str, list[tuple[str, ...]], tuple[str, ...]] | None:
+def _parse_command(command: str) -> tuple[str, str, tuple[str, ...]] | None:
     command = re.sub(r"^please\s+", "", command.strip(), flags=re.IGNORECASE)
     for relation, pattern in COMMANDS:
         if match := pattern.fullmatch(command):
             source, target = match.groups()
-            return relation, _source_references(source, objects), _noun_phrase(target)
+            group = _group_description(source)
+            if group is not None and group[1] is None:
+                target, *exclusions = EXCLUSION.split(target, maxsplit=1)
+                if exclusions:
+                    source += " except " + exclusions[0]
+            return relation, source, _noun_phrase(target)
     return None
+
+
+def _group_description(source: str) -> tuple[tuple[str, ...], str | None] | None:
+    group, *exclusions = EXCLUSION.split(source, maxsplit=1)
+    words = _noun_phrase(group)
+    if words in {("rest",), ("remaining", "items"), ("remaining", "objects")}:
+        return (), exclusions[0] if exclusions else None
+    if not words or words[0] not in {"all", "every", "everything"}:
+        return None
+
+    noun = words[1:]
+    while noun and noun[0] in {"of", "the", "other", "these", "those", "else"}:
+        noun = noun[1:]
+    if len(noun) == 1 and noun[0] in GENERIC_GROUPS:
+        noun = ()
+    return noun, exclusions[0] if exclusions else None
+
+
+def _plural(word: str) -> str:
+    if word.endswith(("s", "x", "z", "ch", "sh")):
+        return word + "es"
+    if len(word) > 1 and word.endswith("y") and word[-2] not in "aeiou":
+        return word[:-1] + "ies"
+    return word + "s"
+
+
+def _group_member(
+    group: tuple[tuple[str, ...], str | None], candidate_id: str, objects: dict,
+) -> str:
+    noun, exclusions = group
+    excluded_ids = set()
+    if exclusions is not None:
+        for reference in _source_references(exclusions, list(objects.values())):
+            matches = [object_id for object_id, obj in objects.items() if reference in _aliases(obj)]
+            if len(matches) != 1:
+                return "clarify"
+            excluded_ids.add(matches[0])
+    if candidate_id in excluded_ids:
+        return "exclude"
+    if not noun or any(
+        noun == alias or noun == (*alias[:-1], _plural(alias[-1]))
+        for alias in _aliases(objects[candidate_id])
+    ):
+        return "include"
+    return "exclude"
 
 
 def offline_choose(context: dict, question: str, options: dict[str, str]) -> str:
     stage = context["stage"]
-    if stage == "next_action":
-        # The planner lists the remaining sources in the command's order.
-        return next(iter(context["candidate_actions"]))
-
-    scene_objects = context["scene"]["objects"]
-    parsed = _parse_command(context["command"], scene_objects)
+    parsed = _parse_command(context["command"])
     if parsed is None:
         return "unsupported" if stage == "ground_intent" else "clarify"
 
-    relation, sources, target = parsed
+    relation, source, target = parsed
     if stage == "ground_intent":
         return relation if relation in options else "unsupported"
+
+    scene_objects = context["scene"]["objects"]
+    group = _group_description(source)
     if stage == "ground_source_count":
-        count = f"count_{len(sources)}"
+        if group is None:
+            count = f"count_{len(_source_references(source, scene_objects))}"
+        else:
+            count = "all" if group == ((), None) else "group"
         return count if count in options else "clarify"
 
-    reference = target if stage == "ground_target" else sources[context["source_index"]]
     objects = {obj["object_id"]: obj for obj in scene_objects}
+    if stage == "ground_source_member":
+        return _group_member(group, context["candidate_object_id"], objects) if group else "clarify"
+    reference = (
+        target if stage == "ground_target"
+        else _source_references(source, scene_objects)[context["source_index"]]
+    )
     matches = [
         key
         for key, object_id in context["candidate_objects"].items()

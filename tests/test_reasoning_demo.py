@@ -63,3 +63,20 @@ def test_multi_object_plan_skips_completed_objects_and_scales_past_old_limit():
     assert result["goal"]["object_ids"] == source_ids
     assert len(result["actions"]) == 3 * (len(source_ids) - 1)
     assert [step["object_id"] for step in result["actions"] if step["action"] == "pick_up"] == source_ids[1:]
+
+
+@pytest.mark.parametrize(("command", "expected"), [
+    ("Put all other items into the trash bin.", {"glass_1", "coaster_1", "bottle_1", "can_1", "trash_1"}),
+    ("Put the rest into the bin.", {"glass_1", "coaster_1", "bottle_1", "can_1", "trash_1"}),
+    ("Put all items into the bin except the bottle.", {"glass_1", "coaster_1", "can_1", "trash_1"}),
+    ("Move all cans into the bin.", {"can_1"}),
+])
+def test_bulk_selection_reaches_goal_without_touching_destination(command, expected):
+    scene = json.loads((HERE / "demo_scene.json").read_text())
+    result = plan_request(scene, command, "offline")
+    assert result["status"] == "success", result
+    assert len(result["actions"]) == 3 * len(expected)
+    assert {step["object_id"] for step in result["actions"]} == expected
+    final = {obj["object_id"]: obj["inside_target_id"] for obj in result["final_scene"]["objects"]}
+    assert {object_id for object_id, parent in final.items() if parent == "bin_1"} == expected
+    assert final["bin_1"] is None

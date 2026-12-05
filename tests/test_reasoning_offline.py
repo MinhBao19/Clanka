@@ -45,10 +45,26 @@ def choose_goal(command, *, extra_can=False):
     count_options = {f"count_{i}": i for i in range(1, len(objects))}
     count_key = offline_choose(
         {**base, "stage": "ground_source_count", "target_id": target},
-        "", dict.fromkeys([*count_options, "clarify"], ""),
+        "", dict.fromkeys([*count_options, "all", "group", "clarify"], ""),
     )
     if count_key == "clarify":
         return count_key
+    if count_key == "all":
+        return intent, tuple(object_id for object_id, _, _ in objects if object_id != target), target
+    if count_key == "group":
+        sources = []
+        for object_id, _, _ in objects:
+            if object_id == target:
+                continue
+            result = offline_choose({
+                **base, "stage": "ground_source_member", "target_id": target,
+                "candidate_object_id": object_id,
+            }, "", {"include": "", "exclude": "", "clarify": ""})
+            if result == "clarify":
+                return "clarify"
+            if result == "include":
+                sources.append(object_id)
+        return intent, tuple(sources), target
 
     sources = []
     for i in range(count_options[count_key]):
@@ -93,3 +109,28 @@ def test_offline_grounding(command, expected):
 def test_offline_grounding_reports_ambiguous_sources():
     assert choose_goal("Pour the can into the glass.", extra_can=True) == "clarify"
     assert choose_goal("Pour can_2 into the glass.", extra_can=True) == ("poured_into", ("can_2",), "glass_1")
+
+
+@pytest.mark.parametrize("source", ["everything", "all objects", "all other items", "every object"])
+def test_offline_grounding_all_objects_excludes_destination(source):
+    assert choose_goal(f"Put {source} in the bin.") == (
+        "inside", ("bottle_1", "can_1", "glass_1", "trash_1", "coaster_1", "shaker_1"), "bin_1",
+    )
+
+
+def test_offline_grounding_resolves_groups_and_exclusions():
+    assert choose_goal("Pour all cans onto the coaster.", extra_can=True) == (
+        "poured_onto", ("can_1", "can_2"), "coaster_1",
+    )
+    assert choose_goal("Move all glasses to the coaster.") == ("on", ("glass_1",), "coaster_1")
+    assert choose_goal("Drop everything except the bottle and trash into the bin.") == (
+        "inside", ("can_1", "glass_1", "coaster_1", "shaker_1"), "bin_1",
+    )
+    assert choose_goal("Drop all items but the bottle into the bin.") == (
+        "inside", ("can_1", "glass_1", "trash_1", "coaster_1", "shaker_1"), "bin_1",
+    )
+    assert choose_goal("Pour all cans except can_2 onto the coaster.", extra_can=True) == (
+        "poured_onto", ("can_1",), "coaster_1",
+    )
+    assert choose_goal("Drop all items but the mug into the bin.") == "clarify"
+    assert choose_goal("Drop everything except the can into the bin.", extra_can=True) == "clarify"

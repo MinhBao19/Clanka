@@ -169,6 +169,28 @@ def _select_object(
     return candidate_ids.get(choice)
 
 
+def _select_group(choose: Choose, context: dict, candidates: list[str]) -> list[str] | None:
+    sources = []
+    for object_id in candidates:
+        choice = _ask(
+            choose,
+            {**context, "stage": "ground_source_member", "candidate_object_id": object_id},
+            "Does the group of source objects described in the command include this object? "
+            "Apply words such as all, every, except and but, and any label, ID or tag filter. "
+            "If an ambiguous reference prevents deciding membership, choose clarify.",
+            {
+                "include": "This object meets the source group description and is not excluded.",
+                "exclude": "This object is outside the source group or is explicitly excluded.",
+                "clarify": "The command and scene do not determine whether this object belongs.",
+            },
+        )
+        if choice == "clarify":
+            return None
+        if choice == "include":
+            sources.append(object_id)
+    return sources
+
+
 def _ground_goal(scene: dict, command: str, choose: Choose) -> dict:
     context = {"command": command, "scene": scene}
     relation = _ask(
@@ -192,21 +214,35 @@ def _ground_goal(scene: dict, command: str, choose: Choose) -> dict:
         return _result("clarification_required", "Specify a unique destination in the scene.")
     context["target_id"] = target_id
 
-    counts = {f"count_{count}": count for count in range(1, len(scene["objects"]))}
-    if not counts:
-        return _result("clarification_required", "Specify at least one source distinct from the destination.")
-    count_options = {key: f"Exactly {count} distinct source object(s)." for key, count in counts.items()}
-    count_options["clarify"] = "The number of distinct requested sources is unclear or exceeds the scene."
-    count_choice = _ask(
+    candidates = [obj["object_id"] for obj in scene["objects"] if obj["object_id"] != target_id]
+    counts = {f"count_{count}": count for count in range(1, len(candidates) + 1)}
+    selection = _ask(
         choose,
         {**context, "stage": "ground_source_count"},
-        "How many distinct source objects does the command ask to act on? Count the items in "
-        "the source list only. Do not count the destination or split a single object's name.",
-        count_options,
+        "How does the command specify its source objects? Choose all for everything other "
+        "than the destination. Choose group for a filtered or exception-based group such as "
+        "all cups or everything except the bottle. For a named list, count distinct source "
+        "objects. Do not count the destination or split a single object's name.",
+        {
+            "all": "Every object in the scene other than the destination, without further filtering.",
+            "group": "A group described by a filter or named exclusions.",
+            **{key: f"Exactly {count} distinct named source objects." for key, count in counts.items()},
+            "clarify": "The source description is unclear or the named count exceeds the scene.",
+        },
     )
-    if count_choice == "clarify":
+    if selection == "clarify":
         return _result("clarification_required", "Specify the sources as distinct objects in the scene.")
-    context["source_count"] = count = counts[count_choice]
+    if selection == "all":
+        return {"goal": {"relation": relation, "target_id": target_id, "object_ids": candidates}}
+    if selection == "group":
+        sources = _select_group(choose, context, candidates)
+        if sources is None:
+            return _result("clarification_required", "Specify an unambiguous source group or exclusion.")
+        if not sources:
+            return _result("clarification_required", "No objects in the scene match the source group.")
+        return {"goal": {"relation": relation, "target_id": target_id, "object_ids": sources}}
+
+    context["source_count"] = count = counts[selection]
     sources = []
     for index in range(count):
         source_id = _select_object(
@@ -299,7 +335,7 @@ def _task_actions(goal: dict, objects: dict, held: str | None, phase: str, origi
 
 
 def plan(scene: dict, command: str, choose: Choose, *, max_steps: int | None = None) -> dict:
-    """Use typed goal and action choices; return instructions only if replay meets the goal."""
+    """Ground the command, then replay its actions in source order."""
     if not isinstance(command, str) or not command.strip():
         raise ValueError("command must be a nonempty string")
     if max_steps is not None and (type(max_steps) is not int or max_steps < 1):
@@ -336,22 +372,10 @@ def plan(scene: dict, command: str, choose: Choose, *, max_steps: int | None = N
             return _result("no_plan", "The simulated state repeated before reaching the goal.", goal)
         visited.add(state)
         available = _task_actions(goal, objects, held, phase, origins)
-        candidates = {f"step_{index}": action for index, action in enumerate(available, start=1)}
-        if not candidates:
+        if not available:
             return _result("no_plan", "The current state has no available action.", goal)
 
-        if len(candidates) == 1:
-            choice = next(iter(candidates))
-        else:
-            choice = _ask(
-                choose,
-                {"stage": "next_action", "command": command, "scene": scene, "goal": goal,
-                 "held_object_id": held, "staged_target_id": staged, "candidate_actions": candidates},
-                "Which requested source should be picked up next? Follow the source order in the command.",
-                {key: f"Pick up {action['object_id']} next." for key, action in candidates.items()},
-            )
-
-        action = candidates[choice]
+        action = available[0]
         instructions.append(action)
         obj = objects[action["object_id"]]
         action_type = action["action"]

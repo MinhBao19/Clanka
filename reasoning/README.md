@@ -34,6 +34,8 @@ python3 -m reasoning plan --mode jev --scene reasoning/demo_scene.json \
   --command "Pour the bottle and can into the glass."
 python3 -m reasoning plan --mode offline --command "Put the glass into the bin."
 python3 -m reasoning plan --mode offline --command "Move the glass and bottle and trash into the bin."
+python3 -m reasoning plan --mode offline --command "Put all other items into the trash bin."
+python3 -m reasoning plan --mode offline --command "Put everything except the bottle into the bin."
 python3 -m reasoning plan --mode offline --command "Pour the can onto the coffee coaster."
 ```
 
@@ -49,10 +51,11 @@ The destination provides a reference pose, with optional geometric offsets
 measured in its local frame. For example, `placement_offset_m` puts the demo
 glass's origin above the coaster surface.
 
-JEV chooses a goal and resolves choices such as which vessel to pour first.
-Once a vessel is selected, the planner applies the required tilt, recovery
-and return steps in order. The planner returns a sequence only after
-checking the goal and confirming the gripper is empty.
+JEV resolves the action, destination, and source objects. Commands can name
+sources, select every object other than the destination, describe a group
+such as all cans, or name items to exclude. Named sources execute in the
+command's order. Groups execute in scene order. The planner returns a
+sequence only after checking the goal and confirming the gripper is empty.
 
 - **Placement.** Pick up each named source, move it to the shared
   destination, and release it on or inside as requested.
