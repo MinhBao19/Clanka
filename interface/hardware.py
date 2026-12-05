@@ -218,12 +218,23 @@ class HardwareClient:
     def feedback(self, *, session=None):
         started = monotonic()
         state = self._request("/state")
+        transit = monotonic() - started
         age = state.get("feedback_age")
-        if (type(age) not in (int, float) or not 0 <= age < MAX_AGE - (monotonic() - started)
-                or state.get("ready") is not True or state.get("allow_motion") is not True
-                or not isinstance(state.get("instance"), str)
-                or type(state.get("sequence")) is not int or state["sequence"] <= 0):
-            raise RuntimeError("Baxter is inhibited or joint feedback is stale.")
+        if state.get("allow_motion") is not True:
+            raise RuntimeError("The Baxter agent has motion disabled. Check whether it was started with --follow-only.")
+        if state.get("ready") is not True:
+            issues = state.get("readiness_issues", [])
+            detail = "; ".join(str(issue) for issue in issues) if isinstance(issues, list) else ""
+            if rejected := state.get("last_joint_rejection"):
+                detail = f"{detail}. Last rejected joint sample: {rejected}" if detail else str(rejected)
+            raise RuntimeError(f"Baxter is inhibited. {detail}" if detail else "Baxter assembly or cuff feedback is not ready.")
+        if type(age) not in (int, float) or not isfinite(age) or age < 0:
+            raise RuntimeError("Baxter agent has no valid joint feedback timestamp.")
+        if age + transit >= MAX_AGE:
+            raise RuntimeError(f"Baxter joint feedback is stale. Sample age {age:.3f} s, round trip {transit:.3f} s.")
+        if (not isinstance(state.get("instance"), str) or type(state.get("sequence")) is not int
+                or state["sequence"] <= 0):
+            raise RuntimeError("Baxter agent did not report a valid feedback sequence.")
         if state.get("session") != session or (session and state.get("fault")):
             raise RuntimeError(state.get("fault") or "Another Baxter drive session is active or the lease expired.")
         measured = state.get("positions")
@@ -233,6 +244,12 @@ class HardwareClient:
         grippers = state.get("grippers")
         grip = grippers.get(self.arm) if isinstance(grippers, dict) else None
         if not isinstance(grip, dict) or grip.get("usable") is not True:
+            if isinstance(grippers, dict) and self.arm not in grippers:
+                raise RuntimeError(f"The agent is not configured for the {self.arm} electric gripper.")
+            issues = state.get("gripper_issues", {})
+            detail = "; ".join(issues.get(self.arm, [])) if isinstance(issues, dict) else ""
+            if detail:
+                raise RuntimeError(f"Baxter {self.arm} gripper is inhibited. {detail}")
             raise RuntimeError("A calibrated electric gripper with fresh feedback is required.")
         opening = grip.get("opening")
         if type(opening) not in (int, float) or not 0 <= opening <= 1:

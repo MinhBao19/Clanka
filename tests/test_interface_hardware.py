@@ -185,3 +185,12 @@ def test_refuses_to_arm_after_baxter_moves(mock_baxter):
     with pytest.raises(RuntimeError, match="moved or restarted"):
         client.execute(Program({}, start, [], {}), Event())
     assert not events
+
+
+def test_inhibited_feedback_names_the_failed_safety_check(mock_baxter):
+    port, model, state, events = mock_baxter
+    client = HardwareClient("right", model.joint_names_by_arm, port)
+    state.update(ready=False, readiness_issues=["Left lower-cuff feedback is missing or stale"])
+    with pytest.raises(RuntimeError, match="Left lower-cuff feedback is missing or stale"):
+        client.feedback()
+    assert not events

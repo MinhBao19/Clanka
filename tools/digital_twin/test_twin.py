@@ -19,6 +19,20 @@ def ready_gate(allow=True):
 
 
 class GateTests(unittest.TestCase):
+    def test_readiness_details_distinguish_assembly_and_cuff_feedback(self):
+        gate = ready_gate()
+        gate.enabled = False
+        gate.assembly_inhibit = 'Baxter assembly reports an asserted emergency stop'
+        gate.cuff['left'] = (False, 0)
+        gate.cuff['right'] = (True, 10)
+        self.assertEqual(gate.readiness_issues(10), [
+            'Baxter assembly reports an asserted emergency stop',
+            'Left lower-cuff feedback is missing or stale',
+            'Right lower cuff is pressed or reports an unknown state',
+        ])
+        with self.assertRaisesRegex(ValueError, 'emergency stop'):
+            gate.begin('controller', 10, arm='right')
+
     def test_passive_default_cannot_arm_or_publish(self):
         gate = ready_gate(False)
         with self.assertRaises(ValueError):
@@ -120,6 +134,7 @@ class GripperTests(unittest.TestCase):
         self.assertIsNone(gripper.feedback(10.4))
         gripper.state.error = 2
         self.assertFalse(gripper.feedback(10.1)['usable'])
+        self.assertEqual(gripper.issues(10.1), ['Gripper error=2'])
         gripper.properties.ui_type = 1
         self.assertIsNone(gripper.feedback(10.1))
 
