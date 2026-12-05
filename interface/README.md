@@ -29,6 +29,8 @@ The app links to both files. Each session stores its recording, blueprint, and
 revision history in `recordings/interface/`.
 Motion telemetry uses `send_columns` batches containing only changed values.
 While the scene is idle, a clock update keeps the Rerun timeline advancing.
+Object and tool position trails show the five seconds leading up to the
+playback cursor. The recording preserves their full history for replay.
 
 Use `--record-only` to save files without a viewer, `--scene` to start with
 another scene, `--arm left` to use the left arm, or `--connect` to target an

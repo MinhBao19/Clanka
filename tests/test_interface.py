@@ -203,6 +203,17 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     data = interface(deleted["rerun"]["blueprint"], raw=True)
     assert data.startswith(b"RRF2")
     blueprint.write_bytes(data)
+    trail_entities = ("/world/trails/objects", "/world/trails/tool_target", "/world/trails/tool_achieved")
+    blueprint_reader = RrdReader(blueprint)
+    trail_ranges = {}
+    for chunk in blueprint_reader.stream(store=blueprint_reader.blueprints()[0]):
+        for entity in trail_entities:
+            if chunk.entity_path.endswith(f"{entity}/visualizers"):
+                trail_ranges[entity] = chunk.to_record_batch()["VisibleTimeRanges:ranges"][0].as_py()
+    assert trail_ranges == {
+        path: [{"timeline": "sim_time", "range": {"start": -5_000_000_000, "end": 0}}]
+        for path in trail_entities
+    }
     rerun = Path(sys.executable).with_name("rerun")
     if rerun.is_file():
         subprocess.run([str(rerun), "rrd", "verify", str(recording), str(blueprint)],
@@ -224,6 +235,9 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
         commands: {"StateChange:state"},
         models: {"StateChange:state"},
         metadata: {"TextDocument:text"},
+        trail_entities[0]: {"LineStrips3D:strips", "LineStrips3D:labels"},
+        trail_entities[1]: {"LineStrips3D:strips"},
+        trail_entities[2]: {"LineStrips3D:strips"},
     })
     joint_times = sorted(time for time, _ in rows[positions, "Scalars:scalars"])
     assert len(set(joint_times)) == len(joint_times)
@@ -253,6 +267,13 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
         assert min(time for time, _ in rows[entity, geometry]) == 0
         assert rows[entity, "Clear:is_recursive"] == [(deleted_time, [False])]
     assert len(rows[coaster, "Transform3D:translation"]) == 1
+    trails = rows[trail_entities[0], "LineStrips3D:labels"]
+    part_time = next(time for time, labels in trails if "test_part" in labels)
+    assert part_time == by_revision[moved["revision"]][0]
+    assert deleted_time - part_time > 5_000_000_000  # the RRD retains older trail segments
+    assert any("glass_1" in labels for _, labels in trails)
+    for entity in trail_entities:
+        assert rows[entity, "LineStrips3D:strips"]
 
 
 def test_controller_instances_get_distinct_recordings(tmp_path):

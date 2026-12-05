@@ -21,6 +21,11 @@ ARM_PALETTE = [(91, 155, 241), (250, 156, 76), (85, 202, 168), (194, 129, 238),
 ACTION_LABELS = {"pick_up": "Pick", "move_to": "Move", "tilt_wrist": "Tilt",
                  "return_upright": "Upright", "release": "Release"}
 PHASE_LABELS = {"pregrasp": "Prep", "hold_tilt": "Hold"}
+OBJECT_TRAILS = "world/trails/objects"
+TOOL_TRAILS = {
+    "world/trails/tool_target": ("tool_target", (241, 165, 82)),
+    "world/trails/tool_achieved": ("tool_pose", (88, 194, 226)),
+}
 
 
 def _tool_errors(samples):
@@ -69,10 +74,16 @@ def _blueprint(active_arm, ranges, object_poses, *, show_controller=False):
     logs = rrb.TextLogView(name="Action log", origin="/events")
     if show_controller:
         logs = rrb.Tabs(logs, rrb.TextDocumentView(name="Controller", origin="/metadata/controller"))
+    recent_trails = rrb.VisibleTimeRanges(
+        timeline=TIMELINE,
+        start=rrb.TimeRangeBoundary.cursor_relative(seconds=-5),
+        end=rrb.TimeRangeBoundary.cursor_relative(),
+    )
     dashboard = rrb.Horizontal(
         rrb.Spatial3DView(
             name="Baxter", origin="/world", eye_controls=camera,
             background=rrb.Background(kind=rrb.components.BackgroundKind.GradientDark),
+            overrides={f"/{path}": recent_trails for path in (OBJECT_TRAILS, *TOOL_TRAILS)},
         ),
         rrb.Vertical(
             rrb.Tabs(
@@ -426,28 +437,61 @@ def _log_object(stream, object_id, style, *, static):
     _axes(stream, path, length=0.035, static=static)
 
 
-def _tool_paths(stream, samples, *, static, clear=False):
-    for name, color, field in (
-        ("target", (241, 165, 82), "tool_target"),
-        ("achieved", (88, 194, 226), "tool_pose"),
-    ):
-        path = f"world/tool_paths/{name}"
-        if len(samples) > 1:
-            points = [np.asarray(sample[field])[:3, 3] for sample in samples]
-            stream.log(path, rr.LineStrips3D([points], colors=[color], radii=0.002), static=static)
-        elif clear:
-            stream.log(path, rr.Clear())
+def _trail_segment(positions, key, pose):
+    end = tuple(np.float32(row[3]) for row in pose[:3])
+    start = positions.get(key)
+    positions[key] = end
+    return (start, end) if start is not None and start != end else None
+
+
+def _trail_columns(stream, path, rows, color, *, label_objects=False):
+    if not rows:
+        return
+    times, groups = zip(*rows)
+    strips = [strip for group in groups for _, strip in group]
+    columns = rr.LineStrips3D.columns(
+        strips=strips, colors=[color] * len(strips), radii=[0.002] * len(strips),
+        labels=[object_id for group in groups for object_id, _ in group] if label_objects else None,
+    ).partition([len(group) for group in groups])
+    if label_objects:
+        # Keep object IDs in the data without drawing a label at every segment.
+        columns = [*columns, *rr.LineStrips3D.columns(show_labels=[False] * len(rows))]
+    stream.send_columns(path, indexes=_time(times), columns=columns, strict=True)
+
+
+def _write_trails(stream, samples, positions):
+    object_rows = []
+    tool_rows = {path: [] for path in TOOL_TRAILS}
+    for sample in samples:
+        time_s = sample["time_s"]
+        strips = []
+        for object_id, pose in sample["object_poses"].items():
+            segment = _trail_segment(positions, (OBJECT_TRAILS, object_id), pose)
+            if segment is not None:
+                strips.append((object_id, segment))
+        if strips:
+            object_rows.append((time_s, strips))
+        for path, (field, _) in TOOL_TRAILS.items():
+            segment = _trail_segment(positions, (path, None), sample[field])
+            if segment is not None:
+                tool_rows[path].append((time_s, [(None, segment)]))
+
+    _trail_columns(stream, OBJECT_TRAILS, object_rows, (177, 125, 240), label_objects=True)
+    for path, (_, color) in TOOL_TRAILS.items():
+        _trail_columns(stream, path, tool_rows[path], color)
 
 
 def _log_samples(stream, samples, model, object_ids, commands, *, initialize):
     _events(stream, samples)
     _states(stream, samples, commands)
+    trail_positions = {}
     for start in range(0, len(samples), BATCH_SIZE):
         batch = samples[start:start + BATCH_SIZE]
         poses = _link_poses(model, batch)
         if initialize and start == 0:
             _static_robot(stream, model, set(poses[0]))
         _sample_batch(stream, batch, poses, object_ids)
+        _write_trails(stream, batch, trail_positions)
 
 
 class ControllerRecording:
@@ -460,7 +504,7 @@ class ControllerRecording:
         self._live = bool(connect_url)
         self._next_time = 0.0
         self._objects = None
-        self._has_tool_paths = False
+        self._trail_positions = {}
         self._commands = []
         self._last_event = None
         self._last_states = {}
@@ -470,7 +514,7 @@ class ControllerRecording:
         self._last_link_poses = {}
 
     def begin(self, trajectory, scene, model, *, controller, time_s: float):
-        """Log context and planned paths before live samples become due."""
+        """Log context and update the scene before live samples become due."""
         samples = trajectory["samples"]
         if not samples:
             raise ValueError("cannot begin a Rerun recording without trajectory samples")
@@ -495,17 +539,16 @@ class ControllerRecording:
             stream.log(path, rr.Clear())
             stream.log(f"{path}/voxels", rr.Clear())
             self._last_values.pop(path, None)
+            self._trail_positions.pop((OBJECT_TRAILS, object_id), None)
         for object_id, style in styles.items():
             if style != previous.get(object_id):
                 _log_object(stream, object_id, style, static=False)
-        _tool_paths(stream, samples, static=False, clear=self._has_tool_paths)
         _controller_context(stream, controller, scene, time_s)
         self.note(time_s, controller["message"])
         commands = trajectory.get("command_segments", [])
         if not commands and (command := controller.get("command")):
             commands = [{"action_index": 0, "command": command}]
         self._objects = styles
-        self._has_tool_paths = len(samples) > 1
         self._commands = commands
         self._last_event = None
         self._last_states = {}
@@ -566,6 +609,7 @@ class ControllerRecording:
             self._last_event = _events(self._stream, batch, self._last_event)
             _states(self._stream, batch, self._commands, self._last_states)
             self._write_batch(batch, model)
+            _write_trails(self._stream, batch, self._trail_positions)
 
     def heartbeat(self, time_s):
         """Advance the sim timeline without repeating scene or joint values."""
@@ -622,7 +666,6 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
         styles = _object_styles(trajectory, scene)
         for object_id, style in styles.items():
             _log_object(stream, object_id, style, static=True)
-        _tool_paths(stream, samples, static=True)
         _log_samples(stream, samples, model, styles, trajectory.get("command_segments", []), initialize=True)
         stream.flush(timeout_sec=15)
     finally:

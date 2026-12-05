@@ -63,6 +63,10 @@ action events. The exporter sends timeline samples in column batches using
 `send_columns`. Use `--connect` with a proxy URL to direct the stream to a
 different viewer.
 
+The 3D view shows the last five seconds of object, tool target, and achieved
+tool position trails relative to the playback cursor. The recording contains
+the full paths.
+
 The **Timeline** shows the input command, numbered steps such as `1 Pick`, and
 short phase labels on `sim_time`. The **Action log** includes the object IDs.
 Reasoning output includes the original command. For a bare action array, pass
