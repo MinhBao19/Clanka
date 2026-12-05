@@ -71,12 +71,18 @@ class SyntheticCameraSource(CameraSource):
             )
         else:
             pose = self.camera_pose
-        image, _gt = self.scene.render(pose)
+        image, ground_truth = self.scene.render(pose)
+        mesh_sizes_m = {}
+        for obj in self.scene.objects:
+            size = ground_truth[obj.object_id].size_m
+            if size is not None:
+                mesh_sizes_m[obj.marker_id] = size
         frame = Frame(
             image=image,
             timestamp_ns=time.time_ns(),
             frame_id=self._frame_id,
             intrinsics=self.intrinsics,
+            mesh_sizes_m=mesh_sizes_m,
         )
         self._frame_id += 1
         return frame

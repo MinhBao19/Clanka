@@ -8,7 +8,7 @@ import rerun as rr
 import rerun.blueprint as rrb
 from scipy.spatial.transform import Rotation
 
-from .voxels import voxel_mesh
+from .voxels import object_size_m, voxel_mesh
 
 
 APPLICATION_ID = "clanka"
@@ -349,11 +349,16 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
             object_id = obj["object_id"]
             object_ids.append(object_id)
             path = f"world/objects/{_entity_part(object_id)}"
+            if object_id in trajectory.get("object_sizes_m", {}):
+                size = trajectory["object_sizes_m"][object_id]
+                size_source = trajectory["object_size_sources"][object_id]
+            else:
+                size, size_source = object_size_m(obj)
             stream.log(path, rr.Points3D(
                 [[0, 0, 0]], radii=0.003, colors=[(232, 168, 82)],
                 labels=[f"{obj['tag']} · {object_id}"], show_labels=True,
-            ), static=True)
-            vertices, triangles, colors = voxel_mesh(obj["tag"])
+            ), rr.AnyValues(size_m=size, size_source=size_source), static=True)
+            vertices, triangles, colors = voxel_mesh(obj["tag"], size_m=size)
             stream.log(
                 f"{path}/voxels",
                 rr.Mesh3D(vertex_positions=vertices, triangle_indices=triangles, vertex_colors=colors),

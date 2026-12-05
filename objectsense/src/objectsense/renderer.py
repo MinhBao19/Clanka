@@ -132,13 +132,18 @@ class SyntheticScene:
         marker-corner model used by PnP (:meth:`marker_corners_3d`).
         """
         res = TEXTURE_RESOLUTION
-        inner = int(round(res * MARKER_FRACTION))
+        sx, sy, _ = obj.size
+        marker_side = min(sx, sy) * MARKER_FRACTION
+        marker_width = max(1, round(res * marker_side / sx))
+        marker_height = max(1, round(res * marker_side / sy))
         # ArUco markers need >= 1px white border; MARKER_FRACTION=0.8 of a
         # face with a white quiet zone already satisfies that.
-        marker = aruco_mod.generateImageMarker(self._dict, obj.marker_id, inner)
+        marker = aruco_mod.generateImageMarker(self._dict, obj.marker_id, max(marker_width, marker_height))
+        marker = cv2.resize(marker, (marker_width, marker_height), interpolation=cv2.INTER_NEAREST)
         tile = np.full((res, res, 3), 255, np.uint8)
-        off = (res - inner) // 2
-        tile[off:off + inner, off:off + inner] = cv2.cvtColor(
+        left = (res - marker_width) // 2
+        top = (res - marker_height) // 2
+        tile[top:top + marker_height, left:left + marker_width] = cv2.cvtColor(
             marker, cv2.COLOR_GRAY2BGR
         )
         self._marker_textures[obj.marker_id] = tile
@@ -247,7 +252,7 @@ class SyntheticScene:
         """Render the scene from ``camera_pose`` (camera-from-world 4x4).
 
         Returns ``(image HxWx3 BGR uint8, gt_poses object_id -> ObjectPose)``.
-        Poses are the object-from-camera transforms expressed in the camera
+        Poses are the camera-from-object transforms expressed in the camera
         frame (OpenCV convention).
         """
         k = self.intrinsics.matrix
@@ -257,15 +262,22 @@ class SyntheticScene:
         image[..., :] = self.background
 
         faces: list[tuple[float, np.ndarray, int, SceneObject]] = []
+        gt_poses: dict[str, ObjectPose] = {}
 
         for obj in self.objects:
             corners_obj = self.box_corners(obj.size)
-            corners_world = (
-                obj.world_pose[:3, :3] @ corners_obj.T + obj.world_pose[:3, 3:]
-            ).T  # (8, 3)
-            corners_cam = (
-                camera_pose[:3, :3] @ corners_world.T + camera_pose[:3, 3:]
-            ).T
+            pose = camera_pose @ obj.world_pose
+            size_x, size_y, size_z = np.ptp(corners_obj, axis=0).tolist()
+            gt_poses[obj.object_id] = ObjectPose(
+                object_id=obj.object_id,
+                object_class=obj.object_class,
+                position=pose[:3, 3],
+                rotation=pose[:3, :3],
+                source="ground_truth",
+                size_m=(size_x, size_y, size_z),
+                size_source="mesh_bounds",
+            )
+            corners_cam = corners_obj @ pose[:3, :3].T + pose[:3, 3]
 
             if np.any(corners_cam[:, 2] <= 1e-6):
                 # Part of the object is behind the near plane: skip it.
@@ -304,18 +316,6 @@ class SyntheticScene:
         if self.noise_std > 0:
             noise = self._rng.normal(0.0, self.noise_std, image.shape)
             image = np.clip(image.astype(np.float64) + noise, 0, 255).astype(np.uint8)
-
-        gt_poses: dict[str, ObjectPose] = {}
-        for obj in self.objects:
-            t = camera_pose @ obj.world_pose  # object-from-camera
-            gt_poses[obj.object_id] = ObjectPose(
-                object_id=obj.object_id,
-                object_class=obj.object_class,
-                position=t[:3, 3],
-                rotation=t[:3, :3],
-                confidence=1.0,
-                source="ground_truth",
-            )
 
         return image, gt_poses
 

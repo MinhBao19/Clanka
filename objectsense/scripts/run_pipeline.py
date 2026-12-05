@@ -11,10 +11,13 @@ Webcam:
 from __future__ import annotations
 
 import argparse
+import itertools
+import json
 import sys
+from contextlib import nullcontext
+from pathlib import Path
 
 import numpy as np
-from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -26,10 +29,10 @@ from objectsense.rerun_logger import RerunLogger
 from objectsense.renderer import SceneObject, SyntheticScene, default_intrinsics
 
 
-def _table_pose(x: float) -> np.ndarray:
+def _table_pose(x: float, height: float) -> np.ndarray:
     """Box resting at z=0, lined up along world +X, marker (+Z face) up."""
     T = np.eye(4)
-    T[:3, 3] = [x, 0.0, 0.045]
+    T[:3, 3] = [x, 0.0, height / 2.0]
     return T
 
 
@@ -54,9 +57,13 @@ def main() -> int:
     ap.add_argument("--source", choices=["synthetic", "webcam"], default="synthetic")
     ap.add_argument("--frames", type=int, default=None, help="number of frames (default: unlimited)")
     ap.add_argument("--rrd", type=str, default=None, help="path to .rrd log file")
+    ap.add_argument("--jsonl", type=Path, help="write one scene snapshot per frame to this file")
     ap.add_argument("--app-id", type=str, default="objectsense")
     ap.add_argument("--fps", type=float, default=30.0)
     ap.add_argument("--index", type=int, default=0, help="webcam index")
+    ap.add_argument(
+        "--object-sizes", type=Path, help="webcam calibration JSON mapping marker IDs to [x, y, z] metres"
+    )
     ap.add_argument("--n-objects", type=int, default=5)
     ap.add_argument("--moving", action="store_true", help="move the synthetic camera")
     args = ap.parse_args()
@@ -67,27 +74,41 @@ def main() -> int:
         # Same table-top layout as the test suite: N boxes in a row.
         n = max(1, args.n_objects)
         xs = np.linspace(-0.16, 0.16, n)
-        classes = ["can", "cup", "box", "book", "bottle", "mug", "jar",
-                  "tin", "pad", "pot"]
+        models = [
+            ("can", (0.060, 0.060, 0.120)),
+            ("cup", (0.075, 0.075, 0.095)),
+            ("box", (0.070, 0.090, 0.070)),
+            ("book", (0.070, 0.105, 0.025)),
+            ("bottle", (0.052, 0.052, 0.165)),
+            ("mug", (0.075, 0.070, 0.090)),
+            ("jar", (0.065, 0.065, 0.115)),
+            ("tin", (0.060, 0.085, 0.040)),
+            ("pad", (0.065, 0.085, 0.015)),
+            ("pot", (0.080, 0.080, 0.085)),
+        ]
         objects = [
-            SceneObject(
-                marker_id=i,
-                object_class=classes[i % len(classes)],
-                size=(0.09, 0.09, 0.09),
-                world_pose=_table_pose(xs[i]),
-            )
-            for i in range(n)
+            SceneObject(marker_id=i, object_class=tag, size=size, world_pose=_table_pose(x, size[2]))
+            for i, (x, (tag, size)) in enumerate(zip(xs, itertools.cycle(models)))
         ]
         scene = SyntheticScene(objects=objects, intrinsics=intr, rng_seed=0)
         cam = _overview_camera()
         source = SyntheticCameraSource(scene, camera_pose=cam, n_frames=args.frames)
         detector = ArucoDetector(
-            marker_classes={i: classes[i % len(classes)] for i in range(n)}
+            marker_classes={obj.marker_id: obj.object_class for obj in objects}
         )
         estimator = PnPPoseEstimator(marker_points_fn=scene.marker_corners_3d)
     else:
         source = WebcamCameraSource(args.index, intr)
-        detector = ArucoDetector()
+        marker_sizes_m = None
+        try:
+            if args.object_sizes is not None:
+                calibration = json.loads(args.object_sizes.read_text(encoding="utf-8"))
+                if not isinstance(calibration, dict):
+                    raise ValueError("expected a JSON object keyed by marker ID")
+                marker_sizes_m = {int(marker_id): size for marker_id, size in calibration.items()}
+            detector = ArucoDetector(marker_sizes_m=marker_sizes_m)
+        except (OSError, ValueError, TypeError) as exc:
+            ap.error(f"--object-sizes: {exc}")
         estimator = PnPPoseEstimator(marker_points_fn=_webcam_marker_points)
         if args.frames is not None:
             source._n_frames = args.frames  # type: ignore[attr-defined]
@@ -95,7 +116,14 @@ def main() -> int:
     logger = RerunLogger(app_id=args.app_id, rrd_path=args.rrd)
 
     pipeline = PerceptionPipeline(source, detector, estimator, logger=logger)
-    results = pipeline.run(n_frames=args.frames, fps=args.fps)
+    output = args.jsonl.open("w", encoding="utf-8") if args.jsonl else nullcontext()
+    with output as stream:
+        def write_snapshot(result):
+            print(json.dumps(result.scene_snapshot(), allow_nan=False), file=stream, flush=True)
+
+        results = pipeline.run(
+            n_frames=args.frames, fps=args.fps, on_result=write_snapshot if stream is not None else None
+        )
 
     n_det = sum(len(r.detections) for r in results)
     print(f"processed {len(results)} frames, {n_det} detections total")

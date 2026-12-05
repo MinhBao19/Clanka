@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import time
-from typing import Optional
+from typing import Callable, Optional, Protocol
 
 from .camera import CameraSource
 from .detector import ArucoDetector
 from .rerun_logger import RerunLogger
 from .types import Detection, PerceptionResult
-from typing import Protocol
 
 
 class PoseEstimator(Protocol):
@@ -58,10 +57,13 @@ class PerceptionPipeline:
         self,
         n_frames: int | None = None,
         fps: float | None = None,
+        *,
+        on_result: Callable[[PerceptionResult], None] | None = None,
     ) -> list[PerceptionResult]:
         """Run the loop until the source closes or ``n_frames`` processed.
 
         ``fps`` throttles the loop (sleeps to maintain the target rate).
+        ``on_result`` receives each processed frame as it becomes available.
         """
         self.frame_source.open()
         try:
@@ -79,6 +81,8 @@ class PerceptionPipeline:
                 if frame is None:
                     break
                 result = self.process_frame(frame)
+                if on_result is not None:
+                    on_result(result)
                 if self.logger is not None:
                     self.logger.log_result(frame, result)
                 if self.verbose:

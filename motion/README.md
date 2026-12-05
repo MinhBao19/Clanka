@@ -76,6 +76,10 @@ plots get a range computed once from the full recording.
 
 Scene props use object-local voxel meshes. Rerun animates each mesh with the
 same transform as its origin, axes, and `object_poses` in the trajectory JSON.
+The trajectory includes `object_sizes_m` and `object_size_sources`.
+Rerun logs `size_m` and `size_source` on each prop. The default sizes are full local
+X/Y/Z mesh bounds. When the input scene supplies `size_m`, the viewer scales
+the voxel shape to those extents while keeping its pose origin fixed.
 The simulated grasp captures the actual tool-to-object transform at attachment.
 On release, the replay publishes the placement pose from the action plan.
 

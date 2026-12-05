@@ -45,6 +45,10 @@ See [demo_scene.json](demo_scene.json) for the input shape. The scene has a
 `frame_id` and an `objects` array. Each entry has a unique `object_id`, a type
 `tag`, and a row-major 4×4 `transform` mapping object coordinates into that
 frame. The tabletop demo uses X and Y across the table and Z up, in metres.
+An object can also carry `size_m`, its full X/Y/Z extents in its own frame,
+and `size_source`, which records where the dimensions came from. These
+fields follow the object into the final scene. The demo fixture uses voxel
+mesh bounds.
 Tags and display labels help resolve object references in commands. Any
 distinct object IDs can be the source and destination of these actions.
 The destination provides a reference pose, with optional geometric offsets

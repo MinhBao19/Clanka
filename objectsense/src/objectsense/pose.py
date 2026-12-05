@@ -121,6 +121,8 @@ class PnPPoseEstimator:
             confidence=float(confidence),
             source="pnp",
             status="ok",
+            size_m=detection.size_m,
+            size_source=detection.size_source,
         )
 
     def estimate_frame(
@@ -161,6 +163,8 @@ class PnPPoseEstimator:
                     confidence=float(confidence),
                     source="pnp",
                     status="ok",
+                    size_m=det.size_m,
+                    size_source=det.size_source,
                 )
             )
         return results

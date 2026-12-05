@@ -10,12 +10,24 @@ package covers only perception (frame acquisition, detection, pose).
 # from this directory, with the repo venv
 /home/clanka/repo/.venv/bin/python -m pytest tests/
 
-# run the synthetic pipeline, log to Rerun
-python scripts/run_pipeline.py --source synthetic --frames 30 --rrd run.rrd
+# Record the synthetic pipeline and write one scene snapshot per frame.
+python scripts/run_pipeline.py --source synthetic --frames 30 --rrd run.rrd --jsonl scene.jsonl
 
-# webcam (requires /dev/videoN)
-python scripts/run_pipeline.py --source webcam --index 0
+# Provide measured object dimensions for webcam tracking.
+python scripts/run_pipeline.py --source webcam --index 0 --object-sizes sizes.json --jsonl webcam.jsonl
 ```
+
+Both detections and tracked poses expose `size_m`, the full x, y, z extents
+along the object's own axes in metres. Synthetic sizes come from the rendered
+geometry and use `size_source: "mesh_bounds"`. Webcam sizes can be supplied
+per marker ID in a JSON file such as `{"0": [0.06, 0.06, 0.12]}` and use
+`size_source: "calibrated_model"`. Objects without size calibration have
+null size and source.
+
+Each JSONL entry is a scene snapshot with `frame_id: "camera"`, a frame index,
+and an `objects` array. Each object has an ID, a tag, a camera-from-object
+4×4 transform and its size fields. The same snapshot is available from
+`PerceptionResult.scene_snapshot()`.
 
 ## Design
 
@@ -36,10 +48,10 @@ python scripts/run_pipeline.py --source webcam --index 0
 - `pose.py` — `PnPPoseEstimator`: `cv2.solvePnP` (SQPNP) on the known 3D
   marker corner layout; confidence = 1/(1+mean reprojection error);
   `estimate_frame` preserves strict 1:1 ordering with the detections
-  (failures become status='pnp_failed', never dropped).
+  and returns `None` for failed poses. The pipeline omits failed pairs.
 - `rerun_logger.py` — `RerunLogger`: image (JPEG-compressed), Pinhole,
-  Boxes2D detections, Transform3D poses per object, scalar confidences;
-  writes .rrd or connects/spawns; import-failure safe (no-op).
+  Boxes2D detections, Transform3D poses with sized Boxes3D per object,
+  scalar confidences. Writes .rrd or connects/spawns.
 - `pipeline.py` — `PerceptionPipeline`: source -> detect -> pose -> log,
   one-line summary per frame, fps throttling, n_frames limit.
 

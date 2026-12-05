@@ -9,10 +9,12 @@ rotations are 3x3 SO(3) matrices, timestamps are integer nanoseconds.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Mapping, Optional
 
 import numpy as np
 from scipy.spatial.transform import Rotation
+
+SizeMeters = tuple[float, float, float]  # full object-local x, y, z extents
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,7 @@ class Frame:
     frame_id: int
     intrinsics: CameraIntrinsics
     depth: Optional[np.ndarray] = None  # HxW float32 metres, if available
+    mesh_sizes_m: Mapping[int, SizeMeters] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +63,8 @@ class Detection:
     bbox_xyxy: tuple[int, int, int, int]  # left, top, right, bottom (px)
     mask: Optional[np.ndarray] = None  # HxW uint8, 255 = object
     confidence: float = 1.0
+    size_m: SizeMeters | None = None
+    size_source: str | None = None
 
     @property
     def center_px(self) -> tuple[float, float]:
@@ -83,6 +88,8 @@ class ObjectPose:
     confidence: float = 1.0
     source: str = "pnp"
     status: str = "ok"
+    size_m: SizeMeters | None = None
+    size_source: str | None = None
 
     @property
     def matrix(self) -> np.ndarray:
@@ -107,6 +114,24 @@ class PerceptionResult:
     detections: tuple[Detection, ...] = ()
     poses: tuple[ObjectPose, ...] = ()
     extras: dict = field(default_factory=dict)  # non-frozen escape hatch
+
+    def scene_snapshot(self) -> dict:
+        """Return a JSON-ready scene whose transforms are in the camera frame."""
+        return {
+            "frame_id": "camera",
+            "frame_index": self.frame_id,
+            "timestamp_ns": self.timestamp_ns,
+            "objects": [
+                {
+                    "object_id": pose.object_id,
+                    "tag": pose.object_class,
+                    "transform": pose.matrix.tolist(),
+                    "size_m": list(pose.size_m) if pose.size_m is not None else None,
+                    "size_source": pose.size_source,
+                }
+                for pose in self.poses
+            ],
+        }
 
     @property
     def object_ids(self) -> tuple[str, ...]:

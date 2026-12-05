@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Sequence
 
 import cv2
 import cv2.aruco as aruco_mod
 import numpy as np
 
 from .renderer import MARKER_DICT
-from .types import Detection, Frame
+from .types import Detection, Frame, SizeMeters
 
 DEFAULT_CLASS_MAP: Mapping[int, str] = {0: "can", 1: "cup"}
 
@@ -26,6 +26,8 @@ class ArucoDetector:
         dictionary: int = MARKER_DICT,
         marker_classes: Mapping[int, str] | Callable[[int], str] | None = None,
         detector_params=None,
+        *,
+        marker_sizes_m: Mapping[int, Sequence[float]] | None = None,
     ):
         self._dict = aruco_mod.getPredefinedDictionary(dictionary)
         params = (
@@ -35,6 +37,13 @@ class ArucoDetector:
         )
         self._detector = aruco_mod.ArucoDetector(self._dict, params)
         self.marker_classes = marker_classes or DEFAULT_CLASS_MAP
+        self.marker_sizes_m: dict[int, SizeMeters] = {}
+        for marker_id, dimensions in (marker_sizes_m or {}).items():
+            extents = np.asarray(dimensions, dtype=np.float64)
+            if extents.shape != (3,) or not np.all(np.isfinite(extents) & (extents > 0)):
+                raise ValueError(f"marker {marker_id}: expected three positive, finite sizes in metres")
+            size_x, size_y, size_z = extents.tolist()
+            self.marker_sizes_m[marker_id] = (size_x, size_y, size_z)
 
     def _class_of(self, marker_id: int) -> str:
         if callable(self.marker_classes):
@@ -51,9 +60,16 @@ class ArucoDetector:
 
         detections: list[Detection] = []
         h, w = frame.image.shape[:2]
-        for marker_id, quad in zip(ids.ravel(), corners_arr):
-            object_class = self._class_of(int(marker_id))
-            object_id = f"{object_class}_{int(marker_id)}"
+        for marker, quad in zip(ids.ravel(), corners_arr):
+            marker_id = int(marker)
+            object_class = self._class_of(marker_id)
+            object_id = f"{object_class}_{marker_id}"
+            size_m = frame.mesh_sizes_m.get(marker_id)
+            if size_m is not None:
+                size_source = "mesh_bounds"
+            else:
+                size_m = self.marker_sizes_m.get(marker_id)
+                size_source = "calibrated_model" if size_m is not None else None
 
             # bbox: enclosing axis-aligned box of the corner quad (px, int)
             xyxy = (
@@ -75,6 +91,8 @@ class ArucoDetector:
                     bbox_xyxy=bbox,
                     mask=mask,
                     confidence=1.0,
+                    size_m=size_m,
+                    size_source=size_source,
                 )
             )
         return detections

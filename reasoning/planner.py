@@ -105,6 +105,15 @@ def _scene(scene: dict) -> dict:
             "inside_offset_m": _offset(item, "inside_offset_m", 0),
             **{field: _related_object_id(item, field) for field in RELATION_FIELDS.values()},
         }
+        size = item.get("size_m")
+        if size is not None:
+            if (not isinstance(size, (list, tuple)) or len(size) != 3
+                    or any(not _real(value) or value <= 0 for value in size)):
+                raise ValueError(f"{object_id}: size_m must be three positive finite extents")
+            source = item.get("size_source") or "provided"
+            if not isinstance(source, str):
+                raise ValueError(f"{object_id}: size_source must be a string")
+            objects[object_id].update(size_m=list(map(float, size)), size_source=source)
 
     for item in objects.values():
         object_id = item["object_id"]

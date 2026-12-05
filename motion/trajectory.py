@@ -8,6 +8,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 
 from .kinematics import BaxterKinematics, MotionIKError, SIDES
+from .voxels import object_size_m
 
 
 KEYFRAMES = Path(__file__).with_name("keyframes.json")
@@ -164,6 +165,7 @@ def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, pr
     actions = _actions(plan)
     commands = _command_segments(plan, len(actions), command)
     tags = {item["object_id"]: item["tag"] for item in scene["objects"]}
+    sizes = {item["object_id"]: object_size_m(item) for item in scene["objects"]}
     arm = model.arm
     joint_names = model.joint_names_by_arm
     current = model.start_positions[arm].copy()
@@ -277,6 +279,8 @@ def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, pr
         "joint_names": {side: list(joint_names[side]) for side in SIDES},
         "sample_hz": sample_hz,
         "command_segments": commands,
+        "object_sizes_m": {object_id: size for object_id, (size, _) in sizes.items()},
+        "object_size_sources": {object_id: source for object_id, (_, source) in sizes.items()},
         "final_held_object_id": held,
         "samples": samples,
         "keyframes": knot_rows,

@@ -71,7 +71,25 @@ def _shape(tag: str):
     return voxels, (0.018, 0.018, 0.018)
 
 
-def voxel_mesh(tag: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def object_size_m(obj: dict) -> tuple[list[float], str]:
+    """Get metric XYZ extents from the scene or the occupied voxel bounds."""
+    size = obj.get("size_m")
+    if size is not None:
+        if (not isinstance(size, (list, tuple)) or len(size) != 3
+                or any(type(value) not in (int, float) or not np.isfinite(value) or value <= 0
+                       for value in size)):
+            raise ValueError(f"{obj['object_id']}: size_m must be three positive finite extents")
+        source = obj.get("size_source") or "provided"
+        if not isinstance(source, str):
+            raise ValueError(f"{obj['object_id']}: size_source must be a string")
+        return list(map(float, size)), source
+
+    voxels, cell = _shape(obj["tag"])
+    bounds = np.ptp(np.asarray(list(voxels)), axis=0) + 1
+    return [float(round(value, 9)) for value in bounds * cell], "mesh_bounds"
+
+
+def voxel_mesh(tag: str, size_m=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return local XYZ vertices in metres, triangle indices, and vertex RGB.
 
     The grid is centred on the detected object origin. A scene transform is
@@ -94,8 +112,11 @@ def voxel_mesh(tag: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             triangles.extend(((start, start + 1, start + 2), (start, start + 2, start + 3)))
             colors.extend((color,) * 4)
 
+    positions = np.asarray(vertices, dtype=np.float32)
+    if size_m is not None:
+        positions *= np.asarray(size_m) / np.ptp(positions, axis=0)
     return (
-        np.asarray(vertices, dtype=np.float32),
+        positions,
         np.asarray(triangles, dtype=np.uint32),
         np.asarray(colors, dtype=np.uint8),
     )

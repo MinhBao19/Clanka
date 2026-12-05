@@ -123,6 +123,26 @@ class TestDetector:
             assert x0 <= cx <= x1
             assert d.diagonal_px > 4
 
+    def test_calibrated_size_is_per_marker_and_optional(self, scene, rendered):
+        img, _ = rendered
+        frame = _frame_of(img, scene)
+        detector = ArucoDetector(marker_sizes_m={0: [0.07, 0.08, 0.14]})
+        detections = {d.object_id: d for d in detector.detect(frame)}
+        assert detections["can_0"].size_m == (0.07, 0.08, 0.14)
+        assert detections["can_0"].size_source == "calibrated_model"
+        assert detections["cup_1"].size_m is None
+        assert detections["cup_1"].size_source is None
+        estimator = PnPPoseEstimator(marker_points_fn=scene.marker_corners_3d)
+        pose = estimator.estimate(detections["can_0"], frame)
+        assert pose is not None
+        assert pose.size_m == detections["can_0"].size_m
+        assert pose.size_source == "calibrated_model"
+
+    @pytest.mark.parametrize("size", [[0.07, 0.1], [0.07, 0.0, 0.14], [0.07, 0.08, np.inf]])
+    def test_invalid_calibrated_size(self, size):
+        with pytest.raises(ValueError, match="marker 0"):
+            ArucoDetector(marker_sizes_m={0: size})
+
 
 class TestPose:
     def test_pnp_matches_ground_truth(self, scene, rendered):
@@ -169,6 +189,38 @@ class TestPose:
 
 
 class TestPipeline:
+    def test_mesh_extents_are_exported_in_object_coordinates(self):
+        scene = SyntheticScene()
+        scene.add_box(0, "can", (-0.09, 0.0, 0.07), (0.0, 0.0, 0.3), size=(0.06, 0.08, 0.14))
+        scene.add_box(1, "can", (0.09, 0.0, 0.055), size=(0.08, 0.07, 0.11))
+        source = SyntheticCameraSource(scene, camera_pose=cam_pose_cw(), n_frames=1)
+        detector = ArucoDetector(
+            marker_classes={0: "can", 1: "can"}, marker_sizes_m={0: [0.5, 0.5, 0.5]}
+        )
+        estimator = PnPPoseEstimator(marker_points_fn=scene.marker_corners_3d)
+        pipeline = PerceptionPipeline(source, detector, estimator, verbose=False)
+        snapshots = []
+        result, = pipeline.run(on_result=lambda result: snapshots.append(result.scene_snapshot()))
+
+        snapshot, = snapshots
+        assert snapshot["frame_id"] == "camera"
+        assert snapshot["frame_index"] == result.frame_id
+        assert snapshot["timestamp_ns"] == result.timestamp_ns
+        assert set(result.object_ids) == {"can_0", "can_1"}
+        extents = {obj.object_id: obj.size for obj in scene.objects}
+        _, ground_truth = scene.render(cam_pose_cw())
+        for det, pose, item in zip(result.detections, result.poses, snapshot["objects"]):
+            assert item["object_id"] == pose.object_id == det.object_id
+            assert item["tag"] == "can"
+            assert pose.size_m == det.size_m == extents[det.object_id]
+            assert item["size_m"] == list(pose.size_m)
+            assert item["size_source"] == pose.size_source == det.size_source == "mesh_bounds"
+            np.testing.assert_allclose(item["transform"], pose.matrix)
+            expected_pose = ground_truth[pose.object_id]
+            np.testing.assert_allclose(pose.position, expected_pose.position, atol=0.015)
+            angle_error = Rotation.from_matrix(pose.rotation @ expected_pose.rotation.T).magnitude()
+            assert np.degrees(angle_error) < 8
+
     def test_pipeline_synthetic(self, scene):
         CLASSES = {0: "can", 1: "cup", 2: "box", 3: "book", 4: "bottle"}
         det = ArucoDetector(marker_classes=CLASSES)
@@ -198,13 +250,25 @@ class TestPipeline:
 
 
 class TestRerunLogger:
-    def test_smoke_rrd(self, scene, rendered, tmp_path):
-        img, _ = rendered
+    def test_smoke_rrd(self, scene, tmp_path, monkeypatch):
+        import rerun as rr
+
+        log = rr.log
+        object_logs = {}
+
+        def capture_log(entity, *components, **kwargs):
+            if entity.startswith("objects/"):
+                object_logs[entity] = components
+            return log(entity, *components, **kwargs)
+
+        monkeypatch.setattr(rr, "log", capture_log)
         rrd = tmp_path / "run.rrd"
         logger = RerunLogger(app_id="objectsense-test", rrd_path=str(rrd))
         CLASSES = {0: "can", 1: "cup", 2: "box", 3: "book", 4: "bottle"}
         det = ArucoDetector(marker_classes=CLASSES)
-        frame = _frame_of(img, scene)
+        source = SyntheticCameraSource(scene, camera_pose=cam_pose_cw(), n_frames=1)
+        with source:
+            frame = source.read()
         dets = det.detect(frame)
         est = PnPPoseEstimator(marker_points_fn=scene.marker_corners_3d)
         poses = est.estimate_frame(frame, dets)
@@ -212,5 +276,10 @@ class TestRerunLogger:
         logger.log_detections(frame, dets)
         logger.log_poses(frame, poses)
         logger.save()
-        del logger
         assert rrd.exists() and rrd.stat().st_size > 0
+        assert len(object_logs) == len(scene.objects)
+        for pose in poses:
+            transform, box = object_logs[f"objects/{pose.object_id}"]
+            np.testing.assert_allclose(transform.translation.as_arrow_array().to_pylist(), [pose.position])
+            assert transform.relation.as_arrow_array().to_pylist() == [rr.TransformRelation.ParentFromChild.value]
+            np.testing.assert_allclose(box.half_sizes.as_arrow_array().to_pylist(), [np.array(pose.size_m) / 2])

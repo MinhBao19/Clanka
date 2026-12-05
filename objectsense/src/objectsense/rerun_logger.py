@@ -133,20 +133,22 @@ class RerunLogger:
         )
 
     def log_poses(self, frame, poses: Sequence) -> None:
-        """Log 3D poses (translation + xyzw quaternion) per object."""
+        """Log each camera-frame pose and its object-local size when known."""
         if not self.enabled:
             return
         self._ts(frame)
         for p in poses:
             if p is None:
                 continue
+            half_sizes = [[extent / 2.0 for extent in p.size_m]] if p.size_m is not None else []
             rr.log(
                 f"objects/{p.object_id}",
                 rr.Transform3D(
                     translation=p.position,
                     rotation=rr.Quaternion(xyzw=p.quaternion_xyzw),
-                    relation=rr.TransformRelation.ChildFromParent,
+                    relation=rr.TransformRelation.ParentFromChild,
                 ),
+                rr.Boxes3D.from_fields(half_sizes=half_sizes),
                 recording=self.recording,
             )
 

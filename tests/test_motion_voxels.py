@@ -1,7 +1,10 @@
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from motion.voxels import voxel_mesh
+from motion.voxels import object_size_m, voxel_mesh
 
 
 @pytest.mark.parametrize(("tag", "height"), [
@@ -39,3 +42,21 @@ def test_unknown_labels_get_an_outward_facing_voxel_cube():
     normals = np.cross(faces[:, 1] - faces[:, 0], faces[:, 2] - faces[:, 0])
     assert np.all(np.sum(normals * faces.mean(axis=1), axis=1) > 0)
     assert len(np.unique(colors, axis=0)) == 1
+
+
+def test_demo_sizes_match_the_actual_voxel_bounds():
+    path = Path(__file__).resolve().parents[1] / "reasoning" / "demo_scene.json"
+    for obj in json.loads(path.read_text())["objects"]:
+        vertices, _, _ = voxel_mesh(obj["tag"])
+        np.testing.assert_allclose(np.ptp(vertices, axis=0), obj["size_m"])
+        assert object_size_m({"tag": obj["tag"]}) == (obj["size_m"], "mesh_bounds")
+
+
+def test_measured_size_changes_mesh_extents_without_moving_origin():
+    size, source = object_size_m({
+        "object_id": "test", "tag": "glass", "size_m": [0.1, 0.2, 0.3], "size_source": "calibrated_model",
+    })
+    vertices, _, _ = voxel_mesh("glass", size_m=size)
+    np.testing.assert_allclose(np.ptp(vertices, axis=0), size, atol=1e-8)
+    np.testing.assert_allclose((vertices.min(axis=0) + vertices.max(axis=0)) / 2, [0., 0., 0.])
+    assert source == "calibrated_model"
