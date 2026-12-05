@@ -71,6 +71,11 @@ Every telemetry plot has a fixed, locked vertical axis. Joint plots use the
 Baxter limits, grippers use their normalized range, and tool error and plan
 plots get a range computed once from the full recording.
 
+Scene props use object-local voxel meshes. Rerun animates each mesh with the
+same transform as its origin, axes, and `object_poses` in the trajectory JSON.
+The simulated grasp captures the actual tool-to-object transform at attachment.
+On release, the replay publishes the placement pose from the action plan.
+
 This is kinematic simulation. The built-in clips are representative keyframes,
 and attached props are replayed using the tool pose. Calibration, collision
 clearance, contact dynamics and tracking on physical Baxter still require

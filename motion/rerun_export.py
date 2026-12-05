@@ -8,6 +8,8 @@ import rerun as rr
 import rerun.blueprint as rrb
 from scipy.spatial.transform import Rotation
 
+from .voxels import voxel_mesh
+
 
 APPLICATION_ID = "clanka_baxter_motion"
 TIMELINE = "sim_time"
@@ -44,7 +46,7 @@ def _fixed_ranges(samples, model):
     }
 
 
-def _blueprint(active_arm, ranges):
+def _blueprint(active_arm, ranges, object_poses):
     def plot(title, content, scale):
         return rrb.TimeSeriesView(
             name=title, origin="/telemetry", contents=content,
@@ -52,8 +54,16 @@ def _blueprint(active_arm, ranges):
         )
 
     arms = sorted(ARM_NAMES, key=lambda arm: arm != active_arm)
+    positions = [np.asarray(pose)[:3, 3] for pose in object_poses.values()]
+    workspace = np.mean(positions, axis=0) if positions else np.zeros(3)
+    side = 1 if active_arm == "left" else -1
+    camera = rrb.EyeControls3D(
+        position=workspace + [1.30, side * 1.55, 1.0],
+        look_target=workspace + [-0.22, 0, 0.20],
+        eye_up=[0, 0, 1],
+    )
     dashboard = rrb.Horizontal(
-        rrb.Spatial3DView(name="Baxter digital twin", origin="/world"),
+        rrb.Spatial3DView(name="Baxter digital twin", origin="/world", eye_controls=camera),
         rrb.Vertical(
             rrb.Tabs(
                 *(plot(f"{arm.title()} arm angles (rad)", f"/telemetry/baxter/{arm}/positions", "positions")
@@ -314,7 +324,7 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
     for destination in (recording_path, blueprint_path):
         destination.parent.mkdir(parents=True, exist_ok=True)
 
-    view = _blueprint(trajectory["active_arm"], _fixed_ranges(samples, model))
+    view = _blueprint(trajectory["active_arm"], _fixed_ranges(samples, model), samples[0]["object_poses"])
     view.save(APPLICATION_ID, blueprint_path)
     stream = rr.RecordingStream(APPLICATION_ID)
     sinks = [rr.FileSink(recording_path)]
@@ -336,9 +346,15 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
             object_ids.append(object_id)
             path = f"world/objects/{_entity_part(object_id)}"
             stream.log(path, rr.Points3D(
-                [[0, 0, 0]], radii=0.012, colors=[(232, 168, 82)],
+                [[0, 0, 0]], radii=0.003, colors=[(232, 168, 82)],
                 labels=[f"{obj['tag']} · {object_id}"], show_labels=True,
             ), static=True)
+            vertices, triangles, colors = voxel_mesh(obj["tag"])
+            stream.log(
+                f"{path}/voxels",
+                rr.Mesh3D(vertex_positions=vertices, triangle_indices=triangles, vertex_colors=colors),
+                static=True,
+            )
             _axes(stream, path, length=0.035)
         for name, color, field in (
             ("target", (241, 165, 82), "tool_target"),

@@ -67,6 +67,32 @@ def test_drop_releases_object_at_the_requested_pose(scene, robot):
     assert trajectory["final_held_object_id"] is None
 
 
+def test_prop_pose_matches_scene_grasp_and_planned_placement(scene, robot):
+    scene = json.loads(json.dumps(scene))
+    for i, yaw in [(0, 0.1), (1, -0.12)]:
+        transform = np.asarray(scene["objects"][i]["transform"])
+        transform[:3, :3] = Rotation.from_euler("z", yaw).as_matrix()
+        scene["objects"][i]["transform"] = transform.tolist()
+    action_plan = plan_request(scene, "Move the glass to the coffee coaster.", "offline")
+    trajectory = compile_trajectory(action_plan, scene, robot, sample_hz=16)
+    samples = trajectory["samples"]
+    source = scene["objects"][0]["transform"]
+    assert samples[0]["object_poses"]["glass_1"] == source
+    attached = [sample for sample in samples if sample["held_object_id"] == "glass_1"]
+    assert attached[0]["object_poses"]["glass_1"] == source
+    attachment = np.linalg.inv(attached[0]["tool_pose"]) @ attached[0]["object_poses"]["glass_1"]
+    for sample in attached:
+        np.testing.assert_allclose(
+            np.linalg.inv(sample["tool_pose"]) @ sample["object_poses"]["glass_1"],
+            attachment, atol=1e-9,
+        )
+    planned_pose = next(
+        obj["transform"] for obj in action_plan["final_scene"]["objects"] if obj["object_id"] == "glass_1"
+    )
+    assert samples[-1]["object_poses"]["glass_1"] == planned_pose
+    assert all(row["object_poses"]["coaster_1"] == scene["objects"][1]["transform"] for row in samples)
+
+
 def test_unreachable_tool_pose_reports_the_action_and_keyframe(robot):
     far = np.eye(4)
     far[0, 3] = 5.0

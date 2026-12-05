@@ -71,7 +71,7 @@ def test_rerun_writes_columnar_trajectory_and_blueprint(tmp_path):
             [str(viewer), "rrd", "print", str(recording)], check=True, capture_output=True, text=True,
         )
         for label in (
-            "/world/bodies/left_gripper_tcp", "/world/objects/bin",
+            "/world/bodies/left_gripper_tcp", "/world/objects/bin", "/voxels",
             "/telemetry/baxter/left/positions", "/telemetry/tool/position_error_m", "/events/actions",
             "/events/timeline/01_input_command", "/events/timeline/02_action_step",
             "/events/timeline/03_motion_phase",

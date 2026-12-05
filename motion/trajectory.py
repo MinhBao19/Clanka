@@ -171,6 +171,7 @@ def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, pr
     held = None
     grasp = None
     tool_from_object = None
+    settle_at = None
     samples = []
     knot_rows = []
 
@@ -190,6 +191,7 @@ def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, pr
             "phase": phase,
             "object_id": action.get("object_id"),
             "target_id": action.get("target_id"),
+            "held_object_id": held,
             **arms,
             "tool_target": target_pose.tolist(),
             "tool_pose": fk.tolist(),
@@ -213,7 +215,7 @@ def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, pr
             if held is not None:
                 raise ValueError(f"action {index}: already holding {held}")
             grasp = _tool_grasp(profile, arm, tags[object_id])
-            tool_from_object = np.linalg.inv(grasp)
+            settle_at = None
         elif held != object_id:
             raise ValueError(f"action {index}: {kind} requires holding {object_id}")
 
@@ -224,6 +226,8 @@ def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, pr
             destination = objects.get(target_id)
         if kind == "tilt_wrist" and "target_transform" not in action:
             raise ValueError(f"action {index}: tilt_wrist requires an object target_transform")
+        if kind in {"move_to", "tilt_wrist", "return_upright"}:
+            settle_at = destination
 
         keyframes = profile["actions"].get(kind)
         if not keyframes:
@@ -255,9 +259,13 @@ def compile_trajectory(plan, scene, model: BaxterKinematics, *, sample_hz=30, pr
                     attachment = keyframe.get("attachment")
                     if attachment == "grasp":
                         held = object_id
+                        # Capture the achieved rigid grasp so engaging it does not jump the prop.
+                        tool_from_object = np.linalg.inv(fk) @ objects[held]
+                        grasp = np.linalg.inv(tool_from_object)
                     elif attachment == "release":
-                        if action.get("purpose") == "drop" and "target_transform" in action:
-                            objects[object_id] = destination.copy()
+                        released_pose = destination if "target_transform" in action else settle_at
+                        if released_pose is not None:
+                            objects[object_id] = released_pose.copy()
                         held = None
                 sample(index, action, phase, q, qdot, opening, desired, fk, locks)
             current, grip = end, end_grip
