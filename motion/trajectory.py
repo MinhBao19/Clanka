@@ -259,19 +259,14 @@ def _segments(previous, end, start_tool, target, ticks, rate):
 
 
 def compile_trajectory(
-    plan, scene, model: BaxterKinematics, *, sample_hz=30, profile=None, command=None,
-    initial_positions_rad=None, initial_gripper_open=1.0, joint_speed_limit_rad_s=None,
-    check_segment=None,
+    plan, scene, model: BaxterKinematics, *, sample_hz=30, command=None, profile=None,
+    initial_positions_rad=None, initial_gripper_open=1.0, joint_speed_limit_rad_s=None, check_segment=None,
 ):
     """Return time-stamped position and velocity vectors for both arms."""
     if not isinstance(sample_hz, (int, float)) or not math.isfinite(sample_hz) or not 0 < sample_hz <= 250:
         raise ValueError("sample_hz must be in (0, 250]")
-    velocity_limits = model.velocity_limits
-    if joint_speed_limit_rad_s is not None:
-        if not math.isfinite(joint_speed_limit_rad_s) or joint_speed_limit_rad_s <= 0:
-            raise ValueError("Joint speed limit must be finite and positive")
-        velocity_limits = np.minimum(velocity_limits, joint_speed_limit_rad_s)
-    profile = json.loads(KEYFRAMES.read_text()) if profile is None else profile
+    if joint_speed_limit_rad_s is not None and (not math.isfinite(joint_speed_limit_rad_s) or joint_speed_limit_rad_s <= 0):
+        raise ValueError("Joint speed limit must be finite and positive")
     base, objects = _scene(scene)
     default_profiles = manipulation_profiles()
     manipulation_actions = default_profiles["actions"].keys()
@@ -354,6 +349,8 @@ def compile_trajectory(
             arm = PRIMITIVES[kind][0]
         if action.get("arm", arm) != arm:
             raise ValueError(f"action {index}: {kind} uses the {arm} arm")
+        if check_segment is not None and arm != model.arm:
+            raise ValueError(f"action {index}: hardware preview requires the selected {model.arm} arm")
         if object_id is not None and (not isinstance(object_id, str) or object_id not in objects):
             raise ValueError(f"action {index}: unknown target object {object_id!r}")
         target_id = action.get("target_id")
@@ -393,50 +390,67 @@ def compile_trajectory(
                 solved = manipulation_steps(
                     profile, action, solver, previous, items[object_id]["tag"], object_pose,
                     destination, hold.tool_from_object if hold else None,
+                    check_segment=check_segment, initial_opening=grip[arm],
                 )
             elif object_pose is None and kind.startswith("tilt"):
                 recording = clips()[kind][0]
                 solved = _recorded_wrist(solver, recording, previous)
             else:
-                target_pose = _keyframe_target(keyframe, start_tool, source, destination, grasp)
-                locks = _joint_locks(keyframe, joint_names[arm], current, arm)
-            duration = float(keyframe["duration_s"])
-            end_grip = float(keyframe.get("gripper_open", grip))
-            if not math.isfinite(duration) or duration <= 0 or not 0 <= end_grip <= 1:
-                raise ValueError(f"action {index} {phase}: invalid duration or gripper opening")
-            try:
-                if check_segment is None:
-                    end = model.solve(target_pose, current, locked=locks)
-                else:
-                    end = model.solve(target_pose, current, locked=locks,
-                                      accept=lambda candidate: check_segment(current, candidate, grip, end_grip))
-            except MotionIKError as exc:
-                raise MotionIKError(f"action {index} {kind}/{phase} ({object_id}): {exc}") from exc
-
-            # The peak derivative of the unit quintic is 1.875.
-            velocity_duration = 1.875 * np.max(np.abs(end - current) / velocity_limits)
-            ticks = math.ceil(max(duration, velocity_duration) * sample_hz)
-            for tick, (q, qdot, desired, opening) in enumerate(
-                _segments(current, end, start_tool, target_pose, grip, end_grip, ticks, sample_hz), 1
-            ):
-                fk = model.forward(q)
-                if held is not None:
-                    objects[held] = fk @ tool_from_object
-                if tick == ticks:
-                    attachment = keyframe.get("attachment")
-                    if attachment == "grasp":
-                        held = object_id
-                        # Capture the achieved rigid grasp so engaging it does not jump the prop.
-                        tool_from_object = np.linalg.inv(fk) @ objects[held]
-                        grasp = np.linalg.inv(tool_from_object)
-                    elif attachment == "release":
-                        released_pose = destination if "target_transform" in action else settle_at
-                        if released_pose is not None:
-                            objects[object_id] = released_pose.copy()
-                        held = None
-                sample(index, action, phase, q, qdot, opening, desired, fk, locks)
-            current, grip = end, end_grip
-            knot_rows.append({"sample_index": len(samples) - 1, "action_index": index, "phase": phase})
+                recording, solved = _retarget(kind, solver, clips()[kind], previous, object_pose, size)
+        except MotionIKError as exc:
+            raise MotionIKError(f"action {index} {exc}") from exc
+        if hold and kind not in {"move_to", "tilt_wrist", "return_upright", "release"}:
+            hold.settle_at = None
+        for step in solved:
+            phase, duration, target, end = step.phase, step.duration, step.target, step.q
+            opening = grip[arm]
+            end_opening = opening if step.opening is None else step.opening
+            mode = "recorded" if recording and step.locks else "keyframe" if step.locks else "ik"
+            if check_segment is not None and not check_segment(previous, end, opening, end_opening):
+                raise MotionIKError(f"action {index} {kind}/{phase}: path failed physical workspace or contact checks")
+            velocity_limits = solver.velocity_limits
+            if joint_speed_limit_rad_s is not None:
+                velocity_limits = np.minimum(velocity_limits, joint_speed_limit_rad_s)
+            minimum = np.max(1.875 * abs(end - previous) / velocity_limits)
+            ticks = max(1, math.ceil(max(duration, minimum) * sample_hz))
+            for q, qdot, desired, fraction in _segments(previous, end, start_tool, target, ticks, sample_hz):
+                achieved = solver.forward(q)
+                x, y, z = achieved[:3, 3]
+                if check_segment is None and X_LIMITS[0] < x < X_LIMITS[1] and Y_LIMITS[0] < y < Y_LIMITS[1] and z < TOP_Z:
+                    raise MotionIKError(f"action {index} {kind}/{phase}: tool path crosses the tabletop")
+                grip[arm] = opening + fraction * (end_opening - opening)
+                if kind == "move_relative" and phase == "transport":
+                    # The virtual gripper constrains translation in scene axes.
+                    # Keep the prop's original orientation throughout the move.
+                    moved = object_pose.copy()
+                    moved[:3, 3] += desired[:3, 3] - contact[:3, 3]
+                    if np.linalg.norm(achieved[:3, 3] - desired[:3, 3]) > solver.position_tolerance_m:
+                        raise MotionIKError(f"action {index} {kind}/{phase}: tool deviates from the object path")
+                    if not _object_above_table(moved[:3, 3], *bounds):
+                        raise MotionIKError(f"action {index} {kind}/{phase}: object path crosses the tabletop")
+                    objects[object_id] = moved
+                    poses = {**poses, object_id: moved.tolist()}
+                elif hold and kind != "move_relative":
+                    objects[hold.object_id] = achieved @ hold.tool_from_object
+                    poses = {**poses, hold.object_id: objects[hold.object_id].tolist()}
+                if fraction == 1 and step.attachment == "grasp":
+                    hold = _Held(object_id, np.linalg.solve(achieved, objects[object_id]))
+                    holds[arm] = hold
+                elif fraction == 1 and step.attachment == "release":
+                    if hold and hold.settle_at is not None:
+                        objects[hold.object_id] = hold.settle_at.copy()
+                        poses = {**poses, hold.object_id: hold.settle_at.tolist()}
+                    holds.pop(arm, None)
+                    hold = None
+                sample(index, action, phase, arm, q, qdot, desired, achieved, step.locks, mode)
+            previous = end
+            start_tool = target if phase == "transport" else solver.forward(end)
+            keyframes.append({
+                "sample_index": len(samples) - 1, "action_index": index,
+                "phase": phase,
+                **({"episode_id": recording["episode_id"]} if recording and phase in {"approach", "capture"} else {}),
+            })
+        current[arm] = previous
 
     return {
         "frame_id": "base",

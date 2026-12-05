@@ -87,6 +87,41 @@ def _distance(first, second):
     return max(abs(first[name] - value) for name, value in second.items())
 
 
+def _hardware_plan(plan, scene):
+    """Use a lift and release for physical relative moves instead of a recorded approach."""
+    poses = {obj["object_id"]: obj["transform"] for obj in scene["objects"]}
+    destinations = {}
+    actions = []
+    indices = []
+    for action in plan["actions"]:
+        indices.append(len(actions))
+        kind, object_id = action["action"], action.get("object_id")
+        if kind == "move_relative":
+            target = np.array(poses[object_id], dtype=float)
+            target[:3, 3] += action["offset_m"]
+            target = target.tolist()
+            common = {key: action[key] for key in ("arm", "object_id") if key in action}
+            actions.extend([
+                {**common, "action": "pick_up"},
+                {**common, "action": "move_to", "target_transform": target},
+                {**common, "action": "release", "target_transform": target},
+            ])
+            poses[object_id] = target
+        else:
+            actions.append(action)
+            if kind in {"move_to", "tilt_wrist", "return_upright"}:
+                destinations[object_id] = action.get("target_transform", poses.get(action.get("target_id")))
+            elif kind == "release":
+                target = action.get("target_transform", destinations.pop(object_id, None))
+                if target is not None:
+                    poses[object_id] = target
+    result = {**plan, "actions": actions}
+    if "command_segments" in plan:
+        result["command_segments"] = [{**segment, "action_index": indices[segment["action_index"]]}
+                                      for segment in plan["command_segments"]]
+    return result
+
+
 def prepare(plan, scene, model, calibration, snapshot):
     """Freeze the exact joint path and gripper events for operator review."""
     measured = snapshot["positions"]
@@ -113,8 +148,8 @@ def prepare(plan, scene, model, calibration, snapshot):
 
     check_configuration(measured_by_side[model.arm], 1.)
     trajectory = compile_trajectory(
-        plan, calibration.scene(scene), model, sample_hz=1 / PERIOD, joint_speed_limit_rad_s=JOINT_SPEED,
-        initial_positions_rad=[measured[name] for name in model.joint_names], initial_gripper_open=1.,
+        _hardware_plan(plan, scene), calibration.scene(scene), model, sample_hz=1 / PERIOD,
+        joint_speed_limit_rad_s=JOINT_SPEED, initial_positions_rad=measured_by_side, initial_gripper_open=1.,
         check_segment=check_segment,
     )
     samples = trajectory["samples"]

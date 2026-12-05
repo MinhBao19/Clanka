@@ -110,7 +110,8 @@ def _wrist_sweep(keyframe, model, current, start):
     return model.forward(endpoint), {name: position}
 
 
-def manipulation_steps(profile, action, solver, previous, tag, source, destination, tool_from_object):
+def manipulation_steps(profile, action, solver, previous, tag, source, destination, tool_from_object, *,
+                       check_segment=None, initial_opening=1.0):
     kind = action["action"]
     arm = solver.arm
     grasp = (_tool_grasp(profile, arm, tag) if tool_from_object is None
@@ -120,6 +121,7 @@ def manipulation_steps(profile, action, solver, previous, tag, source, destinati
         raise ValueError(f"no keyframes for {kind}")
     wrist_start = None
     steps = []
+    grip = initial_opening
     for keyframe in keyframes:
         phase = keyframe["phase"]
         if keyframe["reference"] == "wrist":
@@ -134,7 +136,11 @@ def manipulation_steps(profile, action, solver, previous, tag, source, destinati
         if not math.isfinite(duration) or duration <= 0 or (opening is not None and not 0 <= opening <= 1):
             raise ValueError(f"{kind}/{phase}: invalid duration or gripper opening")
         try:
-            end = solver.solve(target, previous, locked=locks)
+            end_opening = grip if opening is None else opening
+            options = {} if check_segment is None else {
+                "accept": lambda candidate: check_segment(previous, candidate, grip, end_opening),
+            }
+            end = solver.solve(target, previous, locked=locks, **options)
         except MotionIKError as exc:
             raise MotionIKError(f"{kind}/{phase} ({action['object_id']}): {exc}") from exc
         attachment = keyframe.get("attachment")
@@ -142,4 +148,5 @@ def manipulation_steps(profile, action, solver, previous, tag, source, destinati
             grasp = np.linalg.solve(source, solver.forward(end))
         steps.append(MotionStep(phase, duration, target, end, tuple(locks), opening, attachment))
         previous = end
+        grip = end_opening
     return steps
