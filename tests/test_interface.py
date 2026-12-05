@@ -506,6 +506,19 @@ def test_interface_stops_the_backend_and_starts_a_clean_session(interface, tmp_p
     assert interface("/api/state")["backend_pid"] == fresh["backend_pid"]
 
 
+def test_orphaned_backend_exits_when_graceful_shutdown_stalls():
+    script = """
+import signal
+from interface.lifecycle import watch_panel
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+watch_panel(-1)
+signal.pause()
+"""
+    backend = subprocess.run([sys.executable, "-c", script], cwd=ROOT, timeout=8)
+    assert backend.returncode == 1
+
+
 def test_interface_rejects_stale_and_invalid_mutations(interface):
     initial = interface("/api/state")
     delete = {"revision": initial["revision"], "operation": "delete", "object_id": "bin_1"}

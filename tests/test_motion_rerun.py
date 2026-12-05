@@ -89,6 +89,7 @@ def test_rerun_writes_columnar_trajectory_and_blueprint(tmp_path):
 def test_rerun_exports_controller_snapshot_without_objects(tmp_path):
     from motion.kinematics import BaxterKinematics
     from motion.trajectory import compile_trajectory
+    from scipy.spatial.transform import Rotation
 
     scene = {"frame_id": "base", "objects": []}
     event = {"kind": "run", "revision": 2, "mode": "offline", "status": "unsupported",
@@ -101,6 +102,20 @@ def test_rerun_exports_controller_snapshot_without_objects(tmp_path):
     export_rerun(trajectory, scene, model, recording, blueprint, controller=event)
     for artifact in (recording, blueprint):
         assert artifact.read_bytes().startswith(b"RRF2")
+
+    sample = trajectory["samples"][0]
+    poses = model.links(sample["left"]["positions_rad"], sample["right"]["positions_rad"],
+                        grippers={arm: sample[arm]["gripper_open"] for arm in ("left", "right")})
+    chunks = [chunk.to_record_batch() for chunk in RrdReader(recording).stream()
+              if chunk.entity_path == "/world/robot_transforms"]
+    assert len(chunks) == 1
+    values = chunks[0].select([name for name in chunks[0].schema.names if name.startswith("Transform3D:")])
+    for name, row in zip(poses, values.to_pylist(), strict=True):
+        assert row["Transform3D:child_frame"] == [f"tf#/world/bodies/{name}"]
+        assert row["Transform3D:parent_frame"] == ["tf#/world/bodies"]
+        assert row["Transform3D:translation"][0] == pytest.approx(poses[name][:3, 3], abs=1e-6)
+        rotation = Rotation.from_quat(row["Transform3D:quaternion"][0]).as_matrix()
+        np.testing.assert_allclose(rotation, poses[name][:3, :3], atol=1e-6)
 
     viewer = Path(sys.executable).with_name("rerun")
     if viewer.exists():
