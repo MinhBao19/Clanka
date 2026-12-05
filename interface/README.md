@@ -14,6 +14,10 @@ Edits and completed commands update the session scene, and each new command
 starts from the previous simulated arm pose.
 The controller plays motion in real time in a background worker. You can
 close the browser while a command runs. Scene edits are available between runs.
+Commands that are unsupported, ambiguous, already satisfied, or fail motion
+checks open a **Command cannot run** warning. No command playback starts and
+the scene and arm pose are retained. An occupied support/container must have
+its contents moved first. Fix the command or scene and submit it again.
 Use **Stop simulator** to shut down the simulator process. **Start simulator**
 launches a new process and resumes unfinished playback in the active recording.
 
@@ -55,3 +59,19 @@ playback cursor. The recording preserves their full history for replay.
 Use `--record-only` to save files without a viewer, `--scene` to start with
 another scene, `--arm left` to use the left arm, or `--connect` to target an
 existing Rerun proxy. The controller is served on loopback.
+
+## Validation
+
+Each command has a run ID and UTC timestamp. Revision directories now contain
+`request.json` (input scene, decision and plan), `trajectory.json`, and, for
+compiled motion, `validation.json`. Validation checks joint positions, sampled
+velocity limits, timing/order, FK at every keyframe and terminal object-pose
+consistency. Completion records the number of samples actually consumed.
+Release corrections are recorded before props snap to planned poses.
+
+These checks describe kinematic playback. They do not establish collision
+clearance, physical grasping, liquid transfer or hardware safety. The controller
+starts a new session on process restart; it is not a durable physical-state
+store. Telemetry-failure recovery also needs further work before hardware use.
+See [the branch validation and Alloy review](VALIDATION.md) for executed runs,
+the 12 cm scripted bin drop, and remaining recovery limitations.

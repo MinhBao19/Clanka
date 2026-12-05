@@ -197,6 +197,7 @@ def compile_trajectory(
     settle_at = None
     samples = []
     knot_rows = []
+    release_corrections = []
 
     def sample(index, action, phase, q, qdot, opening, target_pose, fk, locks):
         arms = {
@@ -295,6 +296,15 @@ def compile_trajectory(
                     elif attachment == "release":
                         released_pose = destination if "target_transform" in action else settle_at
                         if released_pose is not None:
+                            release_corrections.append({
+                                "sample_index": len(samples), "action_index": index,
+                                "object_id": object_id,
+                                "before": objects[object_id].tolist(), "after": released_pose.tolist(),
+                                "position_m": float(np.linalg.norm(objects[object_id][:3, 3] - released_pose[:3, 3])),
+                                "rotation_rad": float(Rotation.from_matrix(
+                                    objects[object_id][:3, :3] @ released_pose[:3, :3].T).magnitude()),
+                                "policy": "planned_pose_snap",
+                            })
                             objects[object_id] = released_pose.copy()
                         held = None
                 sample(index, action, phase, q, qdot, opening, desired, fk, locks)
@@ -312,4 +322,5 @@ def compile_trajectory(
         "final_held_object_id": held,
         "samples": samples,
         "keyframes": knot_rows,
+        "release_corrections": release_corrections,
     }

@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import shutil
+from datetime import datetime, timezone
+from uuid import uuid4
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +22,7 @@ from reasoning.__main__ import MODES, plan_request
 from reasoning.planner import RELATION_FIELDS, validate_scene
 
 from .simulator import SimulationProcess
+from .validation import check_preconditions, check_trajectory, terminal_scene
 
 
 RECORDING_NAME = "controller.rrd"
@@ -139,6 +142,10 @@ class ControllerSession:
         with TemporaryDirectory(prefix=".pending-", dir=self.output_dir) as temp:
             staging = Path(temp)
             (staging / "trajectory.json").write_text(json.dumps(trajectory, allow_nan=False), encoding="utf-8")
+            if "validation" in trajectory:
+                (staging / "validation.json").write_text(json.dumps(trajectory["validation"], indent=2, allow_nan=False))
+            if "controller_event" in trajectory:
+                (staging / "request.json").write_text(json.dumps(trajectory["controller_event"], indent=2, allow_nan=False))
             yield
             staging.rename(self.output_dir / f"{revision:06d}")
 
@@ -158,6 +165,7 @@ class ControllerSession:
 
     def _publish(self, scene, event):
         trajectory = self._compile([], scene)
+        trajectory["controller_event"] = {**event, "input_scene": scene}
         revision = self.state["revision"] + 1
         with self._stage_trajectory(trajectory, revision):
             with self.recording_access:
@@ -223,7 +231,7 @@ class ControllerSession:
                 "blueprint": recordings[-1]["blueprint"],
                 "recordings": recordings,
             },
-            "last_event": {key: event[key] for key in ("kind", "status", "message")},
+            "last_event": {key: event[key] for key in ("kind", "status", "message", "run_id", "warning", "validation") if key in event},
         }
         return self.state
 
@@ -270,6 +278,7 @@ class ControllerSession:
     def _queue(self, trajectory, scene, final_scene, event):
         revision = self.state["revision"] + 1
         start_event = {**event, "revision": revision, "status": "running", "message": "Simulating motion."}
+        trajectory["controller_event"] = {**start_event, "input_scene": scene}
         with self.recording_access:
             if self._simulator is None:
                 raise RuntimeError("The simulator stopped before the motion could start.")
@@ -304,11 +313,19 @@ class ControllerSession:
             return
 
         self._last_time_s += 1e-6
+        # Compare the actually consumed terminal sample before committing completion.
+        final_scene, _ = terminal_scene(job.event["plan"], job.scene, samples[job.cursor - 1])
+        validation = {**job.event["validation"], "playback_completed": True, "consumed_samples": job.cursor}
+        job.event["validation"] = validation
+        path = self.output_dir / f"{job.start_event['revision']:06d}" / "validation.json"
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(validation, indent=2, allow_nan=False))
+        temporary.replace(path)
         self._recording.note(self._last_time_s, job.event["message"], idle=True)
         self._recording.flush()
         self._arm_state = batch[-1][self.model.arm]
         self._pending = None
-        self._set_state(job.start_event["revision"], job.final_scene, job.event)
+        self._set_state(job.start_event["revision"], _normalize_scene(final_scene), job.event)
 
     def _tick(self, event):
         kind, now, *sample_range = event
@@ -419,18 +436,29 @@ class ControllerSession:
             raise ValueError("Enter a command.")
         command = command.strip()
         scene = self.state["scene"]
-        event = {"kind": "run", "command": command, "mode": mode, "decision": {"backend": mode}}
+        event = {"kind": "run", "run_id": uuid4().hex, "timestamp": datetime.now(timezone.utc).isoformat(),
+                 "command": command, "mode": mode, "decision": {"backend": mode}}
+        def reject(message, code, status="error"):
+            return self._publish(scene, {**event, "status": status, "message": message,
+                                        "warning": {"code": code, "message": message}})
         try:
             plan = plan_request(scene, command, mode, decision_log=event["decision"])
         except RuntimeError as exc:
-            return self._publish(scene, {**event, "status": "error", "message": str(exc)})
+            return reject(str(exc), "planner_error")
         event.update(plan=plan, status=plan["status"], message=plan["message"])
         if plan["status"] != "success":
-            return self._publish(scene, event)
+            return reject(plan["message"], plan["status"], plan["status"])
+        if not plan["actions"]:
+            return reject("This command is already satisfied in the current scene; there is no action to perform.",
+                          "already_satisfied", "already_satisfied")
         try:
+            check_preconditions(plan, scene)
             trajectory = self._compile(plan, scene, background=True)
-        except (MotionIKError, RuntimeError) as exc:
-            return self._publish(scene, {**event, "status": "error", "message": str(exc)})
-        updated = _normalize_scene({**scene, "objects": plan["final_scene"]["objects"]})
+            event["validation"] = check_trajectory(plan, scene, trajectory, self.model)
+        except (ValueError, RuntimeError) as exc:
+            return reject(str(exc), "motion_not_executable")
+        trajectory["validation"] = event["validation"]
+        updated, _ = terminal_scene(plan, scene, trajectory["samples"][-1])
+        updated = _normalize_scene(updated)
         event["message"] = f"Simulated {len(plan['actions'])} actions."
         return self._queue(trajectory, scene, updated, event)
