@@ -1,0 +1,12 @@
+pipeline:
+  enable_depth: true
+
+  # Continue object recognition if calibration
+  # is unavailable.
+  allow_uncalibrated: true
+
+  display: true
+
+  # Print observations periodically.
+  print_observations: false
+  print_interval_s: 1.0

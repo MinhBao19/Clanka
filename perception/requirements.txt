@@ -12,3 +12,8 @@ PyYAML
 
 # Testing
 pytest
+
+# Communication
+fastapi
+uvicorn
+requests
