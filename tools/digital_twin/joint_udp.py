@@ -8,7 +8,10 @@ try:
 except ImportError:
     from SocketServer import BaseRequestHandler, UDPServer
 
-from compat import monotonic
+if __package__:
+    from .compat import monotonic
+else:
+    from compat import monotonic
 
 COMMAND_PORT = 5007
 MAX_PACKET_SIZE = 1200

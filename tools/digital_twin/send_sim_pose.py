@@ -9,10 +9,16 @@ import socket
 import sys
 import time
 
-from core import JOINTS, positions
-from gateway import local_url
-from http_util import call, token
-from joint_udp import COMMAND_PORT, MAX_PACKET_SIZE, decode, encode, port_number
+if __package__:
+    from .core import JOINTS, positions
+    from .gateway import local_url
+    from .http_util import call, token
+    from .joint_udp import COMMAND_PORT, MAX_PACKET_SIZE, decode, encode, port_number
+else:
+    from core import JOINTS, positions
+    from gateway import local_url
+    from http_util import call, token
+    from joint_udp import COMMAND_PORT, MAX_PACKET_SIZE, decode, encode, port_number
 
 INTERVAL = 0.05
 STATE_PATH = '/api/v1/robots/baxter/state'

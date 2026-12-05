@@ -74,14 +74,27 @@ function updateControls() {
   byId("objects").disabled = busy || backendChanging || !state?.scene.objects.length;
   const hardware = state?.hardware;
   const preview = hardware?.preview;
+  const udpDemo = hardware?.mode === "demo_arm_udp";
+  const previewButton = byId("hardware-preview");
+  const executeButton = byId("hardware-execute");
+  const previewLabel = udpDemo ? "Preview Baxter UDP motion" : "Preview for Baxter";
+  const executeLabel = udpDemo ? "Play reviewed arm path on Baxter" : "Execute reviewed motion on Baxter";
+  if (previewButton.textContent !== previewLabel) previewButton.textContent = previewLabel;
+  if (executeButton.textContent !== executeLabel) executeButton.textContent = executeLabel;
   byId("hardware-controls").hidden = !hardware;
-  byId("hardware-preview").hidden = !hardware;
-  byId("hardware-execute").hidden = !preview;
-  byId("hardware-execute").disabled = locked;
+  previewButton.hidden = !hardware;
+  executeButton.hidden = !preview;
+  executeButton.disabled = locked;
+  byId("hardware-demo-review").hidden = !udpDemo || !preview;
   byId("hardware-stop").hidden = !hardware?.running;
+  const movingArms = preview?.arms ?? [];
+  const movingLabel = movingArms.length
+    ? `${movingArms.join(" and ")} ${movingArms.length === 1 ? "arm" : "arms"}` : "Baxter arm poses";
+  const target = udpDemo ? movingLabel : `${hardware?.arm} arm`;
+  const mode = udpDemo ? `Baxter UDP demo · default ${hardware.arm} arm` : `Physical Baxter · ${hardware?.arm} arm`;
   byId("hardware-plan").textContent = preview
-    ? `${hardware.arm} arm · ${preview.command} · ${preview.actions.map((action) => action.replaceAll("_", " ")).join(" → ")}`
-    : hardware ? `Physical Baxter · ${hardware.arm} arm` : "";
+    ? `${target} · ${preview.command} · ${preview.actions.map((action) => action.replaceAll("_", " ")).join(" → ")}`
+    : hardware ? mode : "";
 }
 
 function drawModels() {
@@ -307,8 +320,9 @@ byId("run-form").addEventListener("submit", (event) => {
 
 byId("hardware-execute").addEventListener("click", () => {
   if (editingLocked() || !state?.hardware?.preview) return;
-  const { arm, preview } = state.hardware;
-  if (!window.confirm(`Move Baxter’s ${arm} arm for “${preview.command}”? Confirm that you reviewed the Rerun preview, verified the measured scene and cleared the workspace.`)) return;
+  const { arm, mode, preview } = state.hardware;
+  if (mode !== "demo_arm_udp"
+    && !window.confirm(`Move Baxter’s ${arm} arm for “${preview.command}”? Confirm that you reviewed the Rerun preview, verified the measured scene and cleared the workspace.`)) return;
   fetchState("/api/hardware/execute", "Checking Baxter before execution…", {
     revision: state.revision, preview_id: preview.id, confirmed: true,
   });

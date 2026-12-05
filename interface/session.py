@@ -24,6 +24,7 @@ from reasoning.__main__ import MODES, plan_request
 from reasoning.planner import RELATION_FIELDS, validate_scene
 
 from . import BLUEPRINT_NAME, RECORDING_NAME
+from .demo_udp import DemoUDPClient
 from .hardware import HardwareClient, Program, prepare
 from .simulator import SimulationProcess
 
@@ -71,7 +72,9 @@ class ControllerSession:
     """Manage the scene, robot pose, and one active Rerun recording."""
 
     def __init__(self, scene, *, arm: str, output_dir: Path, connect_url: str | None,
-                 calibration=None, hardware_port=8766, backend_restartable=True):
+                 calibration=None, hardware_port=8766, backend_restartable=True, demo_arm_udp=False):
+        if demo_arm_udp and calibration is not None:
+            raise ValueError("Choose either demo arm playback or calibrated hardware manipulation.")
         scene = _normalize_scene(calibration.scene(scene) if calibration else scene)
         self.output_dir = output_dir
         self.connect_url = connect_url
@@ -84,8 +87,21 @@ class ControllerSession:
         self._arms_state = None
         self._pending = None
         self._calibration = calibration
-        self._hardware = (HardwareClient(arm, self.model.joint_names_by_arm, hardware_port, calibration=calibration)
-                          if calibration else None)
+        self._demo_arm_udp = demo_arm_udp
+        self._hardware = None
+        startup_message = "Scene ready."
+        if demo_arm_udp:
+            self._hardware = DemoUDPClient(hardware_port)
+            try:
+                measured = self._hardware.feedback()["positions"]
+            except (RuntimeError, OSError) as exc:
+                startup_message = f"Scene ready. Baxter feedback unavailable. {exc}"
+            else:
+                self._arms_state = {side: {"positions_rad": [measured[n] for n in names], "gripper_open": 1.0}
+                                    for side, names in self.model.joint_names_by_arm.items()}
+                startup_message = "Scene ready. Demo arms aligned to Baxter feedback."
+        elif calibration:
+            self._hardware = HardwareClient(arm, self.model.joint_names_by_arm, hardware_port, calibration=calibration)
         self._preview = None
         self._hardware_cancel = Event()
         self._hardware_worker = None
@@ -99,7 +115,7 @@ class ControllerSession:
         self._simulator = None
         try:
             self._simulator = SimulationProcess(arm)
-            self._publish(scene, {"kind": "scene", "status": "success", "message": "Scene ready."})
+            self._publish(scene, {"kind": "scene", "status": "success", "message": startup_message})
             self._worker.start()
         except BaseException:
             if self._simulator is not None:
@@ -127,7 +143,7 @@ class ControllerSession:
     def _open_recording(self, recording_id):
         directory = self._recording_dir(recording_id)
         return ControllerRecording(directory / RECORDING_NAME, directory / BLUEPRINT_NAME, self.connect_url,
-                                   show_table=self._calibration is None)
+                                   show_table=self._calibration is None, show_hardware=self._hardware is not None)
 
     def recording_file(self, name, recording_id=None):
         recording_id = self._recording_id if recording_id is None else recording_id
@@ -271,12 +287,15 @@ class ControllerSession:
         }
         if self._hardware is not None:
             self.state["hardware"] = {
+                "mode": "demo_arm_udp" if self._demo_arm_udp else "calibrated",
                 "arm": self.model.arm,
                 "running": self._hardware_worker is not None,
                 "preview": None if preview is None else {
                     "id": preview.identifier,
                     "command": preview.event["command"],
                     "actions": [action["action"] for action in preview.event["plan"]["actions"]],
+                    "arms": sorted({frame["active_arm"] for frame in preview.program.trajectory["samples"]
+                                    if frame["action_index"] >= 0}),
                     "duration_s": preview.program.trajectory["samples"][-1]["time_s"],
                 },
             }
@@ -466,14 +485,14 @@ class ControllerSession:
         event["capture_episodes"] = {frame["action_index"]: frame["episode_id"]
                                      for frame in trajectory["keyframes"] if frame.get("episode_id")}
         event["message"] = f"Simulated {len(plan['actions'])} actions."
-        if self._hardware:
+        if self._calibration:
             updated = scene
             event["message"] += " Measured scene poses were kept."
         return self._queue(trajectory, scene, updated, event)
 
     def hardware_preview(self, payload):
         if self._hardware is None or self._simulator is None:
-            raise ValueError("Start the controller with a measured Baxter calibration to preview hardware motion.")
+            raise ValueError("Enable hardware playback and start the simulator to preview Baxter motion.")
         scene = self.state["scene"]
         with self.recording_access:
             self._preview = None
@@ -482,7 +501,10 @@ class ControllerSession:
         if event["status"] != "success":
             return self._publish(scene, event)
         snapshot = self._hardware.feedback()
-        program = prepare(event["plan"], scene, self.model, self._calibration, snapshot)
+        if self._demo_arm_udp:
+            program = self._simulator.prepare_demo(event["plan"], scene, snapshot)
+        else:
+            program = prepare(event["plan"], scene, self.model, self._calibration, snapshot)
         event.update(kind="hardware_preview", message="Hardware preview ready. Review the path in Rerun.")
         return self._queue(program.trajectory, scene, scene, event, hardware=program)
 
@@ -526,13 +548,17 @@ class ControllerSession:
                 break
             arm = planned["active_arm"]
             measured = {side: [state["positions"][name] for name in names[side]] for side in names}
-            openings = {side: (state["grippers"].get(side) or {}).get("opening", planned[side]["gripper_open"])
-                        for side in names}
+            if self._demo_arm_udp:
+                openings = {side: planned[side]["gripper_open"] for side in names}
+            else:
+                openings = {side: (state["grippers"].get(side) or {}).get("opening", planned[side]["gripper_open"])
+                            for side in names}
+            tool_pose = self._telemetry_model.links(measured["left"], measured["right"], openings)[f"{arm}_gripper_tcp"]
             self._last_time_s = self._timeline_time(received)
             samples.append({
                 **planned, "time_s": self._last_time_s,
                 "tool_target": planned["tool_pose"],
-                "tool_pose": self._telemetry_model.forward(measured[arm]).tolist(),
+                "tool_pose": tool_pose.tolist(),
                 "hardware": {"positions_rad": measured, "target_rad": [target[name] for name in names[arm]],
                              "feedback_age_s": state["feedback_age"], "gripper_open": openings},
             })
@@ -565,8 +591,12 @@ class ControllerSession:
             LOG.exception("Hardware execution failed")
             event = {**event, "status": "error", "message": "Hardware execution failed. Check the controller log."}
         else:
-            event = {**event, "status": "success",
-                     "message": "Baxter reached the targets. Verify object poses before the next command."}
+            if self._demo_arm_udp:
+                scene = _normalize_scene({**scene, "objects": event["plan"]["final_scene"]["objects"]})
+                message = "Baxter completed the demo arm motion. The simulator applied the object actions."
+            else:
+                message = "Baxter reached the targets. Verify object poses before the next command."
+            event = {**event, "status": "success", "message": message}
         with self.recording_access:
             self._hardware_worker = None
             if not self._stopping.is_set():

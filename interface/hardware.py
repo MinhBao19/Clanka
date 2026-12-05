@@ -198,14 +198,11 @@ def prepare(plan, scene, model, calibration, snapshot):
     return Program(trajectory, snapshot, targets, gripper_steps)
 
 
-class HardwareClient:
-    def __init__(self, arm, names_by_arm, port, *, calibration=None):
-        self.arm = arm
-        self.names = set(names_by_arm["left"]) | set(names_by_arm["right"])
+class AgentClient:
+    def __init__(self, names, port):
+        self.names = set(names)
         self.agent = f"http://127.0.0.1:{port}"
         self.secret = token()
-        self.calibration = calibration
-        self.model = BaxterKinematics(arm) if calibration else None
 
     def _request(self, path, payload=None):
         try:
@@ -238,13 +235,6 @@ class HardwareClient:
         if (not isinstance(measured, dict) or measured.keys() != self.names
                 or any(type(value) not in (int, float) or not isfinite(value) for value in measured.values())):
             raise RuntimeError("Complete measured Baxter joint angles are required.")
-        grippers = state.get("grippers")
-        grip = grippers.get(self.arm) if isinstance(grippers, dict) else None
-        if not isinstance(grip, dict) or grip.get("usable") is not True:
-            raise RuntimeError("A calibrated electric gripper with fresh feedback is required.")
-        opening = grip.get("opening")
-        if type(opening) not in (int, float) or not 0 <= opening <= 1:
-            raise RuntimeError("Baxter did not report a valid gripper position.")
         if session is None:
             limits = state.get("limits")
             if (not isinstance(limits, dict) or limits.keys() != self.names
@@ -252,9 +242,28 @@ class HardwareClient:
                            or not all(type(v) in (int, float) and isfinite(v) for v in pair)
                            or not pair[0] < pair[1] for pair in limits.values())):
                 raise RuntimeError("Baxter must report its URDF joint limits.")
-            if (grip.get("ready") is not True or grip.get("moving") is not False
-                    or grip.get("released") is not True or opening < 0.95):
-                raise RuntimeError("Start with the electric gripper fully open and stationary.")
+        return state
+
+
+class HardwareClient(AgentClient):
+    def __init__(self, arm, names_by_arm, port, *, calibration=None):
+        super().__init__(set(names_by_arm["left"]) | set(names_by_arm["right"]), port)
+        self.arm = arm
+        self.calibration = calibration
+        self.model = BaxterKinematics(arm) if calibration else None
+
+    def feedback(self, *, session=None):
+        state = super().feedback(session=session)
+        grippers = state.get("grippers")
+        grip = grippers.get(self.arm) if isinstance(grippers, dict) else None
+        if not isinstance(grip, dict) or grip.get("usable") is not True:
+            raise RuntimeError("A calibrated electric gripper with fresh feedback is required.")
+        opening = grip.get("opening")
+        if type(opening) not in (int, float) or not 0 <= opening <= 1:
+            raise RuntimeError("Baxter did not report a valid gripper position.")
+        if session is None and (grip.get("ready") is not True or grip.get("moving") is not False
+                                or grip.get("released") is not True or opening < 0.95):
+            raise RuntimeError("Start with the electric gripper fully open and stationary.")
         return state
 
     def execute(self, program: Program, cancel: Event, *, on_feedback=None):

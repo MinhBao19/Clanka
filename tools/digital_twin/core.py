@@ -1,6 +1,10 @@
 """ROS-independent arm command validation. Angles are radians, times monotonic."""
 import threading
-from compat import finite
+
+if __package__:
+    from .compat import finite
+else:
+    from compat import finite
 
 JOINTS = tuple(side + '_' + suffix for side in ('left', 'right')
                for suffix in ('s0', 's1', 'e0', 'e1', 'w0', 'w1', 'w2'))

@@ -89,6 +89,35 @@ Use `--record-only` to save files without a viewer, `--scene` to start with
 another scene, `--arm left` to set the idle tool and initial view, or `--connect` to target an
 existing Rerun proxy. The controller is served on loopback.
 
+## Play a virtual tabletop command on Baxter over UDP
+
+The UDP demo uses the default virtual tabletop scene and moves either or both
+physical Baxter arms through the reviewed path. Gripper actions and object
+motion stay in the virtual scene.
+
+On the controller computer, start the
+[local Kinetic SDK agent](../tools/digital_twin/README.md#local-headless-kinetic-sdk)
+with `--motion --command-port 5007`. Stop other physical motion controllers
+before starting this mode. Then launch the tabletop controller from the
+repository root.
+
+```bash
+source .env.twin
+python -m interface --demo-arm-udp --arm right
+```
+
+1. Enter a tabletop command and select **Preview Baxter UDP motion**. The
+   controller shows which arms will move. Review the full path in Rerun.
+2. Clear the physical workspace and keep Baxter's emergency stop accessible.
+   Select **Play reviewed arm path on Baxter** to send the reviewed targets to the
+   local agent at `127.0.0.1:5007` over UDP.
+3. Use **Stop Baxter command** to end the run. Use Baxter's physical emergency
+   stop for an immediate stop.
+
+Use `--arm left` to change the default arm or `--hardware-agent-port` to change
+the local HTTP port for feedback and lease control. Launch with
+`--hardware-calibration` for the separate measured-tabletop workflow.
+
 ## Run a tabletop command on Baxter
 
 Set up the SDK host and SSH tunnel using the

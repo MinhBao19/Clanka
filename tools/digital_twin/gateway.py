@@ -10,8 +10,12 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request
 
-from core import positions
-from http_util import OPENER, authorized, call, read_json, reply, token
+if __package__:
+    from .core import positions
+    from .http_util import OPENER, authorized, call, read_json, reply, token
+else:
+    from core import positions
+    from http_util import OPENER, authorized, call, read_json, reply, token
 
 JOINT_PATH = '/api/v1/robots/baxter/joints'
 

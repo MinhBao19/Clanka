@@ -127,7 +127,7 @@ def _targets(kind, model, recording, anchor, frame, floor_z):
         yield (APPROACH_S if index == 0 else time - times[index - 1]), pose
 
 
-def _solve_clip(kind, solver, recording, seed, anchor, frame, targeted, check_segment, opening):
+def _solve_clip(kind, solver, recording, seed, anchor, frame, targeted, check_segment, opening, floor_z):
     # Reach and wrist motions can approach from above or at an angle. A
     # simulated press keeps its approach aligned with the surface normal.
     pitches = (0, 35, -35, 60, -60) if targeted and not kind.startswith("press") else (0,)
@@ -137,7 +137,6 @@ def _solve_clip(kind, solver, recording, seed, anchor, frame, targeted, check_se
         oriented[:3, :3] = frame @ rotation @ frame.T @ anchor[:3, :3]
         solved, previous = [], seed
         try:
-            floor_z = TOP_Z + 0.01 if check_segment is None else None
             for duration, target in _targets(kind, solver, recording, oriented, frame, floor_z):
                 options = {} if check_segment is None else {
                     "accept": lambda candidate: check_segment(previous, candidate, opening, opening),
@@ -166,12 +165,13 @@ def _recorded_wrist(solver, recording, seed):
     return targets
 
 
-def _retarget(kind, solver, recordings, previous, object_pose, size, *, check_segment=None, opening=1.):
+def _retarget(kind, solver, recordings, previous, object_pose, size, *, check_segment=None, opening=1.,
+              floor_z=TOP_Z + 0.01):
     anchor, frame = _anchor(kind, solver.arm, object_pose, size)
     for recording in recordings:
         try:
             solved = _solve_clip(kind, solver, recording, previous, anchor, frame, object_pose is not None,
-                                 check_segment, opening)
+                                 check_segment, opening, floor_z)
         except MotionIKError as exc:
             failure = exc
         else:
@@ -205,13 +205,19 @@ def _object_above_table(center, lower, upper):
             or center[1] + upper[1] <= Y_LIMITS[0] or center[1] + lower[1] >= Y_LIMITS[1])
 
 
-def _relative_move(solver, previous, obj, pose, size, offset, already_held):
+def _relative_move(solver, previous, obj, pose, size, offset, already_held, *, check_segment=None, opening=1.):
     vertices, _, _ = voxel_mesh(obj["tag"], size)
     rotated = vertices @ pose[:3, :3].T
     lower, upper = rotated.min(axis=0), rotated.max(axis=0)
     origin = pose[:3, 3]
     if not _object_above_table(origin + offset, lower, upper):
         raise MotionIKError("move_relative/transport: object destination crosses the tabletop")
+
+    def solve(target, seed, grip):
+        options = {} if check_segment is None else {
+            "accept": lambda candidate: check_segment(seed, candidate, grip, grip),
+        }
+        return solver.solve(target, seed, **options)
 
     if already_held:
         recording, steps, q = None, [], previous
@@ -222,11 +228,12 @@ def _relative_move(solver, previous, obj, pose, size, offset, already_held):
         top[:3, 3] = origin
         top[2, 3] += upper[2]
         kind = "reach" if solver.arm == "right" else "reach_left"
-        recording, steps = _retarget(kind, solver, clips()[kind], previous, top, [0, 0, 0])
+        recording, steps = _retarget(kind, solver, clips()[kind], previous, top, [0, 0, 0],
+                                     check_segment=check_segment, opening=opening)
         contact = steps[-1].target.copy()
         contact[:3, 3] = top[:3, 3]
         try:
-            q = solver.solve(contact, steps[-1].q)
+            q = solve(contact, steps[-1].q, opening)
         except MotionIKError as exc:
             raise MotionIKError(f"move_relative/contact: {exc}") from exc
         steps.append(MotionStep("contact", APPROACH_S, contact, q))
@@ -238,12 +245,12 @@ def _relative_move(solver, previous, obj, pose, size, offset, already_held):
     # Check the end before subdividing a potentially unreachable request.
     distance = math.hypot(*offset)
     try:
-        end_q = solver.solve(end, q)
         count = max(1, math.ceil(distance / 0.02))
+        end_q = solve(end, q, 0.) if count == 1 else solver.solve(end, q)
         for waypoint in range(1, count + 1):
             target = contact.copy()
             target[:3, 3] += (waypoint / count) * offset
-            q = end_q if count == 1 else solver.solve(target, q)
+            q = end_q if count == 1 else solve(target, q, 0.)
             steps.append(MotionStep("transport", distance / (0.12 * count), target, q))
     except MotionIKError as exc:
         raise MotionIKError(f"move_relative/transport: {exc}") from exc
@@ -266,13 +273,20 @@ def _segments(previous, end, start_tool, target, ticks, rate):
 
 def compile_trajectory(
     plan, scene, model: BaxterKinematics, *, sample_hz=30, command=None, profile=None,
-    initial_positions_rad=None, initial_gripper_open=1.0, joint_speed_limit_rad_s=None, check_segment=None,
+    initial_positions_rad=None, initial_gripper_open=1.0, joint_speed_limit_rad_s=None,
+    check_segment=None, check_arm_segment=None,
 ):
-    """Return time-stamped position and velocity vectors for both arms."""
+    """Return sampled joint vectors for both arms.
+
+    ``check_arm_segment(arm, passive_q, start_q, end_q)`` checks candidate
+    segments while keeping the virtual tabletop checks enabled.
+    """
     if not isinstance(sample_hz, (int, float)) or not math.isfinite(sample_hz) or not 0 < sample_hz <= 250:
         raise ValueError("sample_hz must be in (0, 250]")
     if joint_speed_limit_rad_s is not None and (not math.isfinite(joint_speed_limit_rad_s) or joint_speed_limit_rad_s <= 0):
         raise ValueError("Joint speed limit must be finite and positive")
+    if check_segment is not None and check_arm_segment is not None:
+        raise ValueError("Use one trajectory segment checker")
     base, objects = _scene(scene)
     default_profiles = manipulation_profiles()
     manipulation_actions = default_profiles["actions"].keys()
@@ -365,6 +379,13 @@ def compile_trajectory(
         if arm not in models:
             models[arm] = BaxterKinematics(arm)
         solver = models[arm]
+        segment_check = check_segment
+        if check_arm_segment is not None:
+            passive = current["left" if arm == "right" else "right"]
+
+            def segment_check(start, end, _opening, _end_opening):
+                return check_arm_segment(arm, passive, start, end)
+
         previous = current[arm]
         start_tool = solver.forward(previous)
         object_pose = objects.get(object_id)
@@ -377,7 +398,7 @@ def compile_trajectory(
                     raise ValueError(f"action {index}: {arm} arm is already holding {hold.object_id}")
                 recording, solved, contact, bounds = _relative_move(
                     solver, previous, items[object_id], object_pose, size, _base_offset(action, base, solver),
-                    already_held=hold is not None,
+                    already_held=hold is not None, check_segment=segment_check, opening=grip[arm],
                 )
             elif kind in manipulation_actions:
                 if kind == "pick_up" and hold:
@@ -396,14 +417,15 @@ def compile_trajectory(
                 solved = manipulation_steps(
                     profile, action, solver, previous, items[object_id]["tag"], object_pose,
                     destination, hold.tool_from_object if hold else None,
-                    check_segment=check_segment, initial_opening=grip[arm],
+                    check_segment=segment_check, initial_opening=grip[arm],
                 )
             elif object_pose is None and kind.startswith("tilt"):
                 recording = clips()[kind][0]
                 solved = _recorded_wrist(solver, recording, previous)
             else:
                 recording, solved = _retarget(kind, solver, clips()[kind], previous, object_pose, size,
-                                              check_segment=check_segment, opening=grip[arm])
+                                              check_segment=segment_check, opening=grip[arm],
+                                              floor_z=TOP_Z + 0.01 if check_segment is None else None)
         except MotionIKError as exc:
             raise MotionIKError(f"action {index} {exc}") from exc
         if hold and kind not in {"move_to", "tilt_wrist", "return_upright", "release"}:
@@ -413,7 +435,7 @@ def compile_trajectory(
             opening = grip[arm]
             end_opening = opening if step.opening is None else step.opening
             mode = "recorded" if recording and step.locks else "keyframe" if step.locks else "ik"
-            if check_segment is not None and not check_segment(previous, end, opening, end_opening):
+            if segment_check is not None and not segment_check(previous, end, opening, end_opening):
                 raise MotionIKError(f"action {index} {kind}/{phase}: path failed physical workspace or contact checks")
             velocity_limits = solver.velocity_limits
             if joint_speed_limit_rad_s is not None:

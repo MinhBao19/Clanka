@@ -281,7 +281,10 @@ def main(argv=None):
     parser.add_argument("--scene", type=Path, help="Starting scene (default: tabletop demo)")
     parser.add_argument("--output-dir", type=Path, default=Path("recordings/interface"))
     parser.add_argument("--arm", choices=("right", "left"), default="right")
-    parser.add_argument("--hardware-calibration", type=Path, help="Measured tabletop calibration JSON")
+    hardware_mode = parser.add_mutually_exclusive_group()
+    hardware_mode.add_argument("--hardware-calibration", type=Path, help="Measured tabletop calibration JSON")
+    hardware_mode.add_argument("--demo-arm-udp", action="store_true",
+                               help="Preview virtual-scene commands and play the reviewed arm path on Baxter over UDP")
     parser.add_argument("--hardware-agent-port", type=int, default=8766, help="Local Baxter ROS agent tunnel port")
     parser.add_argument("--backend", type=int, metavar="PANEL_PID", help=argparse.SUPPRESS)
     parser.add_argument(
@@ -314,6 +317,7 @@ def main(argv=None):
                   closing(ControllerSession(scene, arm=args.arm, output_dir=output_dir,
                                             connect_url=args.connect, calibration=calibration,
                                             hardware_port=args.hardware_agent_port,
+                                            demo_arm_udp=args.demo_arm_udp,
                                             backend_restartable=sys.platform != "win32")) as controller):
                 server.controller = controller
                 print(f"Baxter controller at http://127.0.0.1:{server.server_port}/", flush=True)
