@@ -1,5 +1,4 @@
 import argparse
-import time
 
 import numpy as np
 import requests
@@ -7,48 +6,31 @@ import rerun as rr
 import rerun.blueprint as rrb
 import trimesh
 
+from streaming import stream
 
-def send_blueprint(args, api):
-    """Keep near-zero solver noise from setting the scale of every plot."""
-    paths = {field: [] for field in ("position", "velocity", "force", "control")}
-    for robot in api.get("/robots"):
-        name = robot["name"]
-        state = api.get(f"/robots/{name}/state")["state"]
-        for group, fields in (("joints", ("position", "velocity")),
-                              ("actuators", ("force", "control"))):
-            for entity in state[group]:
-                for field in fields:
-                    paths[field].append(f"/telemetry/{name}/{group}/{entity}/{field}")
 
-    def plot(name, contents, limit):
+def send_blueprint(args, robot_names):
+    def plot(name, group, field, limit):
         return rrb.TimeSeriesView(
-            name=name,
-            origin="/telemetry",
-            contents=contents,
+            name=name, origin="/telemetry",
+            contents=[f"/telemetry/{robot}/{group}/{field}" for robot in robot_names],
             axis_y=rrb.ScalarAxis(range=[-limit, limit], zoom_lock=True),
+            time_ranges=[rrb.VisibleTimeRange(
+                timeline, start=rrb.TimeRangeBoundary.cursor_relative(seconds=-args.window_secs),
+                end=rrb.TimeRangeBoundary.cursor_relative(),
+            ) for timeline in ("log_time", "sim_time")],
         )
-
-    rr.send_blueprint(
-        rrb.Blueprint(
-            rrb.Horizontal(
-                rrb.Spatial3DView(name="RobotSim", origin="/world"),
-                rrb.Vertical(
-                    plot("Joint positions (rad or m)",
-                         paths["position"], args.position_range),
-                    plot("Joint velocities (rad/s or m/s)",
-                         paths["velocity"], args.velocity_range),
-                    plot("Actuator forces (N or Nm)",
-                         paths["force"], args.force_range),
-                    plot("Actuator controls (model units)",
-                         paths["control"], args.control_range),
-                ),
-                column_shares=[3, 2],
-            ),
-            auto_layout=False,
-            auto_views=False,
-        ),
-        make_active=True,
-    )
+    rr.send_blueprint(rrb.Blueprint(
+        rrb.Horizontal(
+            rrb.Spatial3DView(name="RobotSim", origin="/world"),
+            rrb.Vertical(
+                plot("Joint positions (rad or m)", "joints", "position", args.position_range),
+                plot("Joint velocities (rad/s or m/s)", "joints", "velocity", args.velocity_range),
+                plot("Actuator forces (N or Nm)", "actuators", "force", args.force_range),
+                plot("Actuator controls", "actuators", "control", args.control_range),
+            ), column_shares=[3, 2],
+        ), rrb.TimePanel(timeline="log_time"), auto_layout=False, auto_views=False,
+    ), make_active=True)
 
 
 def vertex_normals(mesh):
@@ -72,6 +54,8 @@ class RobotSimAPI:
         self.base_url = base_url.rstrip("/") + "/api/v1"
         self.session = requests.Session()
         self.mesh_cache = {}
+        self.body_ids = set()
+        self.session.trust_env = False
 
     def get(self, path):
         response = self.session.get(
@@ -268,108 +252,38 @@ def log_scene(api, include_collision):
             ),
             static=True,
         )
+        api.body_ids.add(info["body_id"])
         loaded += 1
 
     print(f"Loaded {loaded} geometries.")
     return metadata["scene_revision"]
 
 
-def log_robot_state(name, state):
-    rr.set_time("sim_time", duration=state["time"])
-    root = f"telemetry/{name}"
-
-    for joint_name, joint in state["joints"].items():
-        path = f"{root}/joints/{joint_name}"
-
-        rr.log(
-            f"{path}/position",
-            rr.Scalars(joint["position"]),
-        )
-        rr.log(
-            f"{path}/velocity",
-            rr.Scalars(joint["velocity"]),
-        )
-
-    for actuator_name, actuator in state["actuators"].items():
-        path = f"{root}/actuators/{actuator_name}"
-
-        rr.log(
-            f"{path}/control",
-            rr.Scalars(actuator["control"]),
-        )
-        rr.log(
-            f"{path}/force",
-            rr.Scalars(actuator["force"]),
-        )
-
-    rr.log(
-        f"{root}/contact_count",
-        rr.Scalars(state["contact_count"]),
-    )
-
-
 def run(args):
+    args.url = args.url.rstrip("/")
     api = RobotSimAPI(args.url)
     api.get("/health")
-
-    rr.init("robotsim_bridge")
-
-    if args.save:
+    rr.init("clanka_native_low_latency")
+    if args.connect and args.save:
+        rr.set_sinks(rr.GrpcSink(args.connect), rr.FileSink(args.save))
+    elif args.connect:
+        rr.connect_grpc(args.connect)
+    elif args.save:
         rr.save(args.save)
-        print(f"Recording to {args.save}")
     else:
-        rr.spawn()
-        print("Streaming to Rerun Viewer.")
-
-    send_blueprint(args, api)
-
+        rr.spawn(memory_limit="512MiB", server_memory_limit="64MiB")
     revision = log_scene(api, args.collision)
-    robots = api.get("/robots")
-    previous_time = None
-
-    print("Bridge running. Press Ctrl+C to stop.")
-
-    while True:
-        started = time.monotonic()
-        snapshot = api.get("/rendering/snapshot")
-        sim_time = snapshot["simulation_time"]
-
-        if snapshot["scene_revision"] != revision:
-            raise RuntimeError(
-                "Scene changed. Restart the bridge."
-            )
-
-        if previous_time is not None and sim_time < previous_time:
-            raise RuntimeError(
-                "Simulation time reset. Restart the bridge "
-                "to begin a fresh recording."
-            )
-
-        previous_time = sim_time
-        rr.set_time("sim_time", duration=sim_time)
-
-        # Snapshot body poses are world-relative.
-        for body_id, (position, orientation) in enumerate(
-            zip(
-                snapshot["body_positions"],
-                snapshot["body_orientations"],
-            )
-        ):
-            rr.log(
-                f"world/bodies/{body_id}",
-                rr.Transform3D(
-                    translation=position,
-                    rotation=rr.Quaternion(xyzw=orientation),
-                ),
-            )
-
-        for robot in robots:
-            name = robot["name"]
-            response = api.get(f"/robots/{name}/state")
-            log_robot_state(name, response["state"])
-
-        elapsed = time.monotonic() - started
-        time.sleep(max(0, 1 / args.rate - elapsed))
+    robot_names = [robot["name"] for robot in api.get("/robots")]
+    initial_states = {name: api.get(f"/robots/{name}/state")["state"] for name in robot_names}
+    send_blueprint(args, robot_names)
+    print(f"Bridge running with bounded {args.log_api} batches. Select log_time and Follow live.", flush=True)
+    try:
+        stream(args, api.body_ids, initial_states, revision)
+    finally:
+        api.session.close()
+        recording = rr.get_global_data_recording()
+        if recording is not None:
+            recording.flush(timeout_sec=1)
 
 
 if __name__ == "__main__":
@@ -377,7 +291,17 @@ if __name__ == "__main__":
     parser.add_argument(
         "--url", default="http://localhost:8001"
     )
-    parser.add_argument("--rate", type=float, default=20)
+    parser.add_argument("--rate", type=float, default=30, help="3D sampling rate (Hz)")
+    parser.add_argument("--telemetry-rate", type=float, default=10)
+    parser.add_argument("--connect", help="Existing viewer proxy URL, e.g. rerun+http://127.0.0.1:9877/proxy")
+    parser.add_argument("--log-api", choices=("rows", "columns"), default="rows",
+                        help="Grouped live rows (default), or explicit send_columns batches")
+    parser.add_argument("--batch-ms", type=float, default=8, help="Maximum accumulation window (milliseconds)")
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--max-sample-age", type=float, default=0.25)
+    parser.add_argument("--window-secs", type=float, default=10, help="Visible plot history; older data remains recorded")
+    parser.add_argument("--stats-every", type=float, default=5)
+    parser.add_argument("--duration", type=float, default=0, help="Stop after this many seconds; 0 runs indefinitely")
     parser.add_argument("--position-range", type=float, default=3.2,
                         help="Position plot +/- range; raw data is unchanged")
     parser.add_argument("--velocity-range", type=float, default=1.0)
@@ -393,11 +317,17 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    for name in ("rate", "position_range", "velocity_range", "force_range", "control_range"):
+    for name in ("rate", "telemetry_rate", "batch_ms", "max_sample_age", "window_secs", "stats_every", "position_range", "velocity_range", "force_range", "control_range"):
         value = getattr(args, name)
         if not np.isfinite(value) or value <= 0:
             parser.error(f"--{name.replace('_', '-')} must be finite and positive")
 
+    if not 1 <= args.batch_size <= 32:
+        parser.error("--batch-size must be between 1 and 32")
+    if not np.isfinite(args.duration) or args.duration < 0:
+        parser.error("--duration must be finite and nonnegative")
+    if args.batch_ms / 1000 > args.max_sample_age:
+        parser.error("--batch-ms must not exceed --max-sample-age")
     try:
         run(args)
     except KeyboardInterrupt:

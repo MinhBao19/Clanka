@@ -2,8 +2,9 @@
 
 Baxter Connect v0.6.1 integrates RobotSim v0.4.0-alpha.2 (MuJoCo), an interactive
 Studio dashboard, connection profiles, an integrated ROS emulator, and a Python
-bridge for live Rerun visualization and recordings. Physical Baxter motion
-is not implemented.
+bridge for live Rerun visualization and recordings. The optional
+[Baxter digital twin](tools/digital_twin/README.md) connects a physical robot
+through a configured ROS 1 host and local gateway.
 
 ## Prerequisites
 
@@ -77,7 +78,8 @@ Keep Studio running, then in another terminal at the repository root:
 ```
 
 Control Baxter in Studio and inspect its geometry and telemetry in Rerun.
-Select the `sim_time` timeline. The bridge supplies a large 3D view and grouped
+Select `log_time` for live following or `sim_time` for simulation-time playback.
+The bridge supplies a large 3D view and grouped
 position, velocity, force and control plots. Plot axes have adjustable fixed
 ranges so tiny near-zero solver noise is not magnified; raw values are preserved.
 The Rerun bridge reads MuJoCo simulation data; the integrated ROS emulator runs separately.
@@ -100,9 +102,29 @@ Press Ctrl+C to stop recording, then replay:
 ./tools/rerun/.venv/bin/rerun recordings/baxter-session.rrd
 ```
 
-Restart the bridge after resetting the simulator or changing its scene. Stop
-the bridge with Ctrl+C, close the Viewer, and run `./stop.sh` to finish.
+Restart the bridge after changing the scene. Stop it with Ctrl+C, close
+the Viewer, and run `./stop.sh` to finish.
 See [bridge details](tools/rerun/README.md).
+
+## Native Rerun and digital twin
+
+To use the patched Rerun viewer with simulation, run the following from the
+repository root:
+
+```bash
+./tools/rerun/install.sh
+./start-native.sh
+```
+
+The launcher uses the local RobotSim API on port 8001 and passes live telemetry
+to the native viewer on port 9877. The first native launch builds the patched
+viewer in release mode. See the [native bridge guide](tools/rerun/README.md)
+for Rust and system requirements, batched logging, and recording options.
+
+For physical Baxter synchronization, follow the
+[digital twin setup](tools/digital_twin/README.md). It covers the ROS 1 agent,
+gateway, and `./start-digital-twin.sh`. Use the documented follow-only mode
+for hardware observation without digital arm commands.
 
 ## Pull and apply updates
 
@@ -202,6 +224,9 @@ and `UNIFIED-UI-README.md` are historical reports from the supplied release.
 - `web/`, `networking/`: settings gateway and optional host networking tools.
 - `bridge/`, `robot/`: integrated lightweight ROS emulator.
 - `tools/rerun/`: maintained Rerun bridge and repo-local launchers.
+- `rerun/`: patched source for the native Rerun viewer.
+- `tools/digital_twin/`: ROS agent and gateway for the optional physical twin.
+- `reasoning/`: [tabletop command planner and simulator](reasoning/README.md).
 - `docs/`: preserved upstream instructions and integration reports.
 
 Local environments, node_modules, generated builds, recordings and the
