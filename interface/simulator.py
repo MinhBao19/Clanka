@@ -14,8 +14,8 @@ from motion.kinematics import BaxterKinematics, MotionIKError
 from motion.trajectory import compile_trajectory
 
 
-PLAYBACK_INTERVAL = 0.1
-IDLE_INTERVAL = 1.0
+IDLE_INTERVAL = 0.04
+BACKPRESSURE_RETRY = 0.01
 POLL_INTERVAL = 0.25
 START_TIMEOUT = 30.0
 
@@ -24,17 +24,15 @@ _RPC_ERRORS = {cls.__name__: cls for cls in (MotionIKError, ValueError, RuntimeE
 
 @dataclass
 class _Playback:
-    times: tuple[float, ...]
+    deadlines: tuple[float, ...]
     cursor: int
-    started_at: float
-    initial_time_s: float
 
     def send_due(self, events, now):
-        end = bisect_right(self.times, self.initial_time_s + (now - self.started_at), lo=self.cursor)
+        end = bisect_right(self.deadlines, now, lo=self.cursor)
         if end > self.cursor:
             events.put_nowait(("samples", now, self.cursor, end))
             self.cursor = end
-        return end == len(self.times)
+        return end == len(self.deadlines)
 
 
 def _send_error(control, exc):
@@ -73,8 +71,10 @@ def _serve(arm, control, events, stop_reader):
                         )
                     elif method == "play":
                         times, cursor = args
-                        next_emit = monotonic()
-                        playback = _Playback(times, cursor, next_emit, times[max(0, cursor - 1)])
+                        start = monotonic()
+                        initial_time_s = times[max(0, cursor - 1)]
+                        playback = _Playback(tuple(start + (time_s - initial_time_s) for time_s in times), cursor)
+                        next_emit = playback.deadlines[cursor]
                         result = None
                     else:
                         raise ValueError(f"Unknown simulation request {method}.")
@@ -94,8 +94,9 @@ def _serve(arm, control, events, stop_reader):
             except Full:
                 # Idle updates can be skipped. A playback cursor only advances
                 # once the event is queued, so the next tick covers the backlog.
-                pass
-            next_emit = now + (IDLE_INTERVAL if playback is None else PLAYBACK_INTERVAL)
+                next_emit = now + (IDLE_INTERVAL if playback is None else BACKPRESSURE_RETRY)
+            else:
+                next_emit = now + IDLE_INTERVAL if playback is None else playback.deadlines[playback.cursor]
     except (EOFError, OSError):
         pass
     finally:

@@ -39,8 +39,10 @@ Each controller instance streams to one active recording. **New recording**
 finishes that `.rrd` and starts a separate file from the current scene and
 arm pose. Use the recording picker to download any recording or its
 blueprint. The files and revision history are saved in `recordings/interface/`.
-Motion telemetry uses `send_columns` batches containing only changed values.
-While the scene is idle, a clock update keeps the Rerun timeline advancing.
+Motion samples stream as they become due and contain only changed values.
+Live single-sample telemetry uses Rerun's row API, and multi-sample telemetry
+uses `send_columns` batches. While the simulator is idle, a clock update
+keeps the Rerun timeline advancing every 40 ms.
 Object and tool position trails show the five seconds leading up to the
 playback cursor. The recording preserves their full history for replay.
 

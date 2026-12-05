@@ -7,7 +7,9 @@ import pytest
 
 pytest.importorskip("rerun")
 
-from motion.rerun_export import _states, export_rerun
+from rerun.chunk import RrdReader
+
+from motion.rerun_export import ControllerRecording, _scalars, _states, _transforms, export_rerun
 
 
 class FakeBaxter:
@@ -113,6 +115,35 @@ def test_rerun_exports_controller_snapshot_without_objects(tmp_path):
             assert content in result
         layout = subprocess.check_output([str(viewer), "rrd", "print", "-vvv", str(blueprint)], text=True)
         assert "[Controller]" in layout and "[/metadata/controller]" in layout
+
+
+def test_live_rerun_keeps_delta_timestamps_with_rows_and_columns(tmp_path):
+    path = tmp_path / "live.rrd"
+    recording = ControllerRecording(path, tmp_path / "live.rbl")
+    recording._live = True  # Exercise the live logger with a local file sink.
+    original_pose = np.eye(4)
+    moved_pose = original_pose.copy()
+    moved_pose[0, 3] = 0.5
+    try:
+        recording._write_changed("joints", [0.04], [[0.1, 0.2]], _scalars)
+        recording._write_changed("joints", [0.08, 0.12, 0.16], [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]], _scalars)
+        recording._write_changed("tool", [0.04], [original_pose], _transforms)
+        recording._write_changed("tool", [0.08, 0.12], [original_pose, moved_pose], _transforms)
+        recording.heartbeat(0.16, motion=True)
+        recording.flush()
+    finally:
+        recording.close()
+
+    rows = {}
+    for chunk in RrdReader(path).stream():
+        if chunk.entity_path in ("/joints", "/tool", "/telemetry/sim/clock"):
+            batch = chunk.to_record_batch()
+            rows.setdefault(chunk.entity_path, []).extend(batch["sim_time"].cast("int64").to_pylist())
+    assert {path: sorted(times) for path, times in rows.items()} == {
+        "/joints": [40_000_000, 120_000_000, 160_000_000],
+        "/tool": [40_000_000, 120_000_000],
+        "/telemetry/sim/clock": [160_000_000],
+    }
 
 
 def test_state_lanes_change_at_command_action_and_phase_boundaries():

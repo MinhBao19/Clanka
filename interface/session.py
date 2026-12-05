@@ -295,7 +295,7 @@ class ControllerSession:
         # A sink may accept part of the batch before it reports an error.
         self._last_time_s = batch[-1]["time_s"]
         self._recording.write_samples(batch, self._telemetry_model)
-        self._recording.heartbeat(self._last_time_s)
+        self._recording.heartbeat(self._last_time_s, motion=True)
         job.cursor = end
         if end < len(samples):
             self._recording.flush(timeout_sec=0)

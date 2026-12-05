@@ -562,6 +562,10 @@ class ControllerRecording:
             self._link_configuration = configuration
         return self._last_link_poses
 
+    def _log_sample(self, path, time_s, archetype):
+        self._stream.set_time(TIMELINE, duration=np.timedelta64(round(time_s * 1e9), "ns"))
+        self._stream.log(path, archetype, strict=True)
+
     def _write_changed(self, path, times, values, write):
         previous = self._last_values.get(path)
         changed = []
@@ -574,7 +578,17 @@ class ControllerRecording:
             else:
                 changed.append((time_s, value))
             previous = value
-        if changed:
+        if self._live and len(changed) == 1:
+            time_s, value = changed[0]
+            if write is _transforms:
+                pose = np.asarray(value, dtype=np.float64)
+                archetype = rr.Transform3D(
+                    translation=pose[:3, 3], quaternion=Rotation.from_matrix(pose[:3, :3]).as_quat(),
+                )
+            else:
+                archetype = rr.Scalars(value)
+            self._log_sample(path, time_s, archetype)
+        elif changed:
             change_times, change_values = zip(*changed)
             write(self._stream, path, _time(change_times), change_values)
         if cleared:
@@ -611,9 +625,13 @@ class ControllerRecording:
             self._write_batch(batch, model)
             _write_trails(self._stream, batch, self._trail_positions)
 
-    def heartbeat(self, time_s):
+    def heartbeat(self, time_s, *, motion=False):
         """Advance the sim timeline without repeating scene or joint values."""
-        _scalars(self._stream, "telemetry/sim/clock", _time([time_s]), [time_s])
+        path = "telemetry/sim/clock"
+        if self._live and motion:
+            self._log_sample(path, time_s, rr.Scalars(time_s))
+        else:
+            _scalars(self._stream, path, _time([time_s]), [time_s])
 
     def note(self, time_s, message, *, idle=False):
         """Log a status and optionally mark motion idle while keeping command/model lanes."""

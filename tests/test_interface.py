@@ -82,7 +82,7 @@ def download_recording(request, recording, path):
     assert data.startswith(b"RRF2")
     path.write_bytes(data)
     reader = RrdReader(path)
-    assert len(reader.recordings()) == 1
+    assert [entry.application_id for entry in reader.recordings()] == ["clanka"]
     return reader
 
 
@@ -134,11 +134,13 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     first_clock = recorded_rows(initial_reader, clock_columns)[clock]
     idle_clock = first_clock
     deadline = monotonic() + 4
-    while len(idle_clock) == len(first_clock) and monotonic() < deadline:
-        sleep(0.5)
+    while len(idle_clock) < len(first_clock) + 6 and monotonic() < deadline:
+        sleep(0.25)
         idle_reader = download_recording(interface, initial_recording, tmp_path / "idle.rrd")
         idle_clock = recorded_rows(idle_reader, clock_columns)[clock]
-    assert len(idle_clock) > len(first_clock)
+    new_times = sorted(set(time for time, _ in idle_clock) - set(time for time, _ in first_clock))
+    assert len(new_times) >= 6
+    assert new_times[5] - new_times[0] < 500_000_000
     assert interface("/api/state") == initial
 
     test_part = {
@@ -386,7 +388,7 @@ def test_interface_stops_and_resumes_the_same_simulation(interface, tmp_path):
 
     stopped = toggle(initial, False)
     recording_id, idle_rows = capture(stopped)
-    sleep(1.25)  # Allow more than one idle heartbeat period.
+    sleep(0.3)  # Allow several idle heartbeats if the simulator is still running.
     assert capture(stopped) == (recording_id, idle_rows)
     assert interface("/api/state") == stopped
 
