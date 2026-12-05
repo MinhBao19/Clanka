@@ -4,6 +4,17 @@ target_pixi/
 target_pixi_wasm/
 target_ra/
 target_wasm/
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.elf
+*.bin
+*.wasm
+*.whl
 
 # Python environments, bytecode, test and tooling caches.
 .venv/
@@ -28,7 +39,9 @@ build/
 
 # Local telemetry recordings and runtime output.
 *.rrd
+*.rbl
 *.rrbl
+*.mcap
 /recordings/
 *.log
 *.pid
