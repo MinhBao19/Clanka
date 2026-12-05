@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import subprocess
 import sys
@@ -341,6 +342,88 @@ def test_controller_instances_get_distinct_recordings(tmp_path):
     assert recording_ids[0] != recording_ids[1]
     saved = (tmp_path / "recordings").glob("session-*/recordings/1/*.rrd")
     assert sorted(RrdReader(path).recordings()[0].recording_id for path in saved) == sorted(recording_ids)
+
+
+def test_interface_stops_and_resumes_the_same_simulation(interface, tmp_path):
+    initial = interface("/api/state")
+    assert initial["simulation_running"] and not initial["running"]
+    initial_pid = initial["simulation_pid"]
+    assert type(initial_pid) is int and initial_pid > 0
+    os.kill(initial_pid, 0)
+    clock = ("/telemetry/sim/clock", "Scalars:scalars")
+    joints = ("/telemetry/baxter/right/positions", "Scalars:scalars")
+    components = {path: {component} for path, component in (clock, joints)}
+    recording_path = tmp_path / "simulation.rrd"
+
+    def capture(state):
+        reader = download_recording(interface, state["rerun"], recording_path)
+        rows = recorded_rows(reader, components)
+        return reader.recordings()[0].recording_id, {key: sorted(rows[key]) for key in (clock, joints)}
+
+    def toggle(state, running):
+        updated = interface("/api/simulation", {"revision": state["revision"], "running": running})
+        assert updated["simulation_running"] is running
+        for key in ("revision", "scene", "running", "rerun"):
+            assert updated[key] == state[key]
+        pid = updated["simulation_pid"]
+        if running:
+            assert type(pid) is int and pid > 0
+            os.kill(pid, 0)
+        else:
+            assert pid is None
+            with pytest.raises(ProcessLookupError):
+                os.kill(state["simulation_pid"], 0)
+        return updated
+
+    def wait_for_samples(state, key, current_count):
+        deadline = monotonic() + 4
+        while monotonic() < deadline:
+            _, rows = capture(state)
+            if len(rows[key]) > current_count:
+                return
+            sleep(0.15)
+        pytest.fail(f"Expected new samples at {key[0]}")
+
+    stopped = toggle(initial, False)
+    recording_id, idle_rows = capture(stopped)
+    sleep(1.25)  # Allow more than one idle heartbeat period.
+    assert capture(stopped) == (recording_id, idle_rows)
+    assert interface("/api/state") == stopped
+
+    command = {"command": "Move the glass to the coffee coaster.", "mode": "offline"}
+    with pytest.raises(HTTPError) as disabled:
+        interface("/api/run", {"revision": stopped["revision"], **command})
+    with disabled.value as response:
+        assert response.code == 409 and json.load(response)["state"] == stopped
+
+    resumed = toggle(stopped, True)
+    assert resumed["simulation_pid"] != initial_pid
+    wait_for_samples(resumed, clock, len(idle_rows[clock]))
+    started = interface("/api/run", {"revision": resumed["revision"], **command})
+    assert started["simulation_running"] and started["running"]
+    assert started["simulation_pid"] == resumed["simulation_pid"]
+    wait_for_samples(started, joints, len(idle_rows[joints]))
+
+    paused = toggle(started, False)
+    current_id, frozen_rows = capture(paused)
+    assert current_id == recording_id and len(frozen_rows[joints]) > len(idle_rows[joints])
+    sleep(0.6)  # Allow several playback ticks while stopped.
+    assert capture(paused) == (recording_id, frozen_rows)
+    assert interface("/api/state") == paused
+
+    resumed = toggle(paused, True)
+    assert resumed["simulation_pid"] not in (initial_pid, started["simulation_pid"])
+    finished = completed_run(interface, started)
+    assert finished["simulation_running"] and finished["revision"] == resumed["revision"]
+    assert finished["simulation_pid"] == resumed["simulation_pid"]
+    assert finished["last_event"]["status"] == "success"
+    assert finished["rerun"] == initial["rerun"]
+    assert scene_object(finished, "glass_1")["on_target_id"] == "coaster_1"
+    current_id, final_rows = capture(finished)
+    assert current_id == recording_id
+    assert final_rows[joints][:len(frozen_rows[joints])] == frozen_rows[joints]
+    motion = trajectory(finished, tmp_path / "recordings")
+    assert final_rows[joints][-1][1] == pytest.approx(motion["samples"][-1]["right"]["positions_rad"])
 
 
 def test_interface_rejects_stale_and_invalid_mutations(interface):

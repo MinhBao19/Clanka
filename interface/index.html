@@ -33,7 +33,10 @@
 
   <main class="container">
     <section class="panel command-panel" aria-labelledby="command-title">
-      <h2 id="command-title"><label for="command">Command</label></h2>
+      <div class="command-heading">
+        <h2 id="command-title"><label for="command">Command</label></h2>
+        <button id="simulation-toggle" class="quiet" type="button" disabled>Stop simulator</button>
+      </div>
       <form id="run-form">
         <fieldset id="run-fields" disabled>
           <textarea id="command" name="command" rows="2" maxlength="500" required

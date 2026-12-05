@@ -18,11 +18,11 @@ from motion.voxels import object_size_m
 from reasoning.__main__ import MODES, plan_request
 from reasoning.planner import RELATION_FIELDS, validate_scene
 
+from .simulator import SimulationProcess
+
 
 RECORDING_NAME = "controller.rrd"
 BLUEPRINT_NAME = "controller.rbl"
-PLAYBACK_INTERVAL = 0.1
-IDLE_INTERVAL = 1.0
 LOG = logging.getLogger(__name__)
 
 
@@ -33,8 +33,7 @@ class _Playback:
     final_scene: dict
     event: dict
     start_event: dict
-    started_at: float | None = None
-    start_time_s: float = 0.0
+    start_time_s: float | None = None
     cursor: int = 0
 
 
@@ -70,23 +69,32 @@ class ControllerSession:
         self._pending = None
         self._clock_origin = monotonic()
         self._last_time_s = -1.0
+        self._paused_at = None
         self._stopping = Event()
         self._wake = Event()
         self._worker = Thread(target=self._stream, name="clanka-simulation", daemon=True)
         scene = _normalize_scene(scene)
         self._recording_id = 1
         self._recording = self._open_recording(self._recording_id)
+        self._simulator = None
         try:
+            self._simulator = SimulationProcess(arm)
             self._publish(scene, {"kind": "scene", "status": "success", "message": "Scene ready."})
             self._worker.start()
         except BaseException:
+            if self._simulator is not None:
+                self._simulator.close()
             self._recording.close()
             raise
 
     def close(self):
         with self.operations:
             self._stopping.set()
+            with self.recording_access:
+                simulator, self._simulator = self._simulator, None
             self._wake.set()
+            if simulator is not None:
+                simulator.close()
             self._worker.join()
             with self.recording_access:
                 self._recording.close()
@@ -115,12 +123,15 @@ class ControllerSession:
                 size = os.fstat(source.fileno()).st_size
             yield source, size
 
-    def _compile(self, actions, scene):
+    def _compile(self, actions, scene, *, background=False):
         start = self._arm_state or {"positions_rad": None, "gripper_open": 1.0}
-        return compile_trajectory(
-            actions, scene, self.model,
-            initial_positions_rad=start["positions_rad"], initial_gripper_open=start["gripper_open"],
-        )
+        initial = {"initial_positions_rad": start["positions_rad"], "initial_gripper_open": start["gripper_open"]}
+        if background:
+            simulator = self._simulator
+            if simulator is None:
+                raise RuntimeError("The simulator stopped before the motion could be compiled.")
+            return simulator.compile(actions, scene, **initial)
+        return compile_trajectory(actions, scene, self.model, **initial)
 
     @contextmanager
     def _stage_trajectory(self, trajectory, revision):
@@ -131,7 +142,8 @@ class ControllerSession:
             staging.rename(self.output_dir / f"{revision:06d}")
 
     def _timeline_time(self, now):
-        return max(now - self._clock_origin, self._last_time_s + 1e-6)
+        elapsed = (now if self._paused_at is None else self._paused_at) - self._clock_origin
+        return max(elapsed, self._last_time_s + 1e-6)
 
     def _record_snapshot(self, recording, trajectory, scene, event, revision, time_s):
         recording.begin(
@@ -182,6 +194,8 @@ class ControllerSession:
             self._recording = recording
             self._recording_id = recording_id
             self._clock_origin = monotonic()
+            if self._paused_at is not None:
+                self._paused_at = self._clock_origin
             self._last_time_s = 0.
             state = self._set_state(revision, scene, event)
         self._wake.set()
@@ -196,6 +210,8 @@ class ControllerSession:
         self.state = {
             "revision": revision,
             "running": running,
+            "simulation_running": self._simulator is not None,
+            "simulation_pid": self._simulator.pid if self._simulator is not None else None,
             "scene": scene,
             "models": _models(),
             "rerun": {
@@ -209,20 +225,62 @@ class ControllerSession:
         }
         return self.state
 
+    def set_simulation(self, payload):
+        running = payload.get("running")
+        if type(running) is not bool:
+            raise ValueError("Specify whether the simulator should be running.")
+        if running == self.state["simulation_running"]:
+            return self.state
+        if running:
+            simulator = SimulationProcess(self.model.arm)
+            try:
+                with self.recording_access:
+                    if self._pending is not None:
+                        simulator.play(self._pending.trajectory["samples"], self._pending.cursor)
+                    self._clock_origin += monotonic() - self._paused_at
+                    self._paused_at = None
+                    self._simulator = simulator
+                    self._simulation_status("Simulator started.")
+            except BaseException:
+                simulator.close()
+                raise
+        else:
+            with self.recording_access:
+                simulator, self._simulator = self._simulator, None
+                self._paused_at = monotonic()
+                self._simulation_status("Simulator stopped.")
+            if simulator is not None:
+                simulator.close()
+        self._wake.set()
+        return self.state
+
+    def _simulation_status(self, message):
+        self.state = {
+            **self.state, "simulation_running": self._simulator is not None,
+            "simulation_pid": self._simulator.pid if self._simulator is not None else None,
+        }
+        try:
+            self._recording.note(self._last_time_s, message)
+            self._recording.flush(timeout_sec=0)
+        except (OSError, RuntimeError):
+            LOG.exception("Could not log the simulator status")
+
     def _queue(self, trajectory, scene, final_scene, event):
         revision = self.state["revision"] + 1
         start_event = {**event, "revision": revision, "status": "running", "message": "Simulating motion."}
-        with self._stage_trajectory(trajectory, revision):
-            playback = _Playback(trajectory, scene, final_scene, event, start_event)
         with self.recording_access:
+            if self._simulator is None:
+                raise RuntimeError("The simulator stopped before the motion could start.")
+            with self._stage_trajectory(trajectory, revision):
+                playback = _Playback(trajectory, scene, final_scene, event, start_event)
+                self._simulator.play(trajectory["samples"], 0)
             self._pending = playback
             state = self._set_state(revision, scene, start_event, running=True)
         self._wake.set()
         return state
 
-    def _advance(self, job, now):
-        if job.started_at is None:
-            job.started_at = now
+    def _advance(self, job, now, start, end):
+        if job.start_time_s is None:
             job.start_time_s = self._timeline_time(now)
             self._last_time_s = job.start_time_s
             self._recording.begin(
@@ -230,17 +288,11 @@ class ControllerSession:
                 controller=job.start_event, time_s=job.start_time_s,
             )
 
-        elapsed = now - job.started_at
         samples = job.trajectory["samples"]
-        end = job.cursor
-        while end < len(samples) and samples[end]["time_s"] <= elapsed:
-            end += 1
-        if end == job.cursor:
-            return
-
-        batch = [{**sample, "time_s": job.start_time_s + sample["time_s"]} for sample in samples[job.cursor:end]]
+        if not start == job.cursor < end <= len(samples):
+            raise RuntimeError("The simulator returned an invalid motion sample range.")
+        batch = [{**sample, "time_s": job.start_time_s + sample["time_s"]} for sample in samples[start:end]]
         # A sink may accept part of the batch before it reports an error.
-        # Reserve these timestamps so later writes cannot reuse them.
         self._last_time_s = batch[-1]["time_s"]
         self._recording.write_samples(batch, self._telemetry_model)
         self._recording.heartbeat(self._last_time_s)
@@ -256,35 +308,55 @@ class ControllerSession:
         self._pending = None
         self._set_state(job.start_event["revision"], job.final_scene, job.event)
 
+    def _tick(self, event):
+        kind, now, *sample_range = event
+        job = self._pending
+        try:
+            if job is not None and kind == "samples":
+                self._advance(job, now, *sample_range)
+            elif job is None and kind == "idle":
+                self._last_time_s = self._timeline_time(now)
+                self._recording.heartbeat(self._last_time_s)
+                self._recording.flush(timeout_sec=0)
+        except Exception:
+            LOG.exception("Simulation telemetry failed")
+            if job is not None:
+                self._pending = None
+                failed = {
+                    **job.event, "status": "error", "message": "Could not stream the simulated motion.",
+                }
+                self._set_state(job.start_event["revision"], job.scene, failed)
+                try:
+                    self._last_time_s = self._timeline_time(monotonic())
+                    self._recording.note(self._last_time_s, failed["message"], idle=True)
+                    self._recording.flush(timeout_sec=0)
+                except Exception:
+                    LOG.exception("Could not log the failed simulation")
+
     def _stream(self):
         while not self._stopping.is_set():
             with self.recording_access:
-                now = monotonic()
-                job = self._pending
-                try:
-                    if job is not None:
-                        self._advance(job, now)
-                    else:
-                        self._last_time_s = self._timeline_time(now)
-                        self._recording.heartbeat(self._last_time_s)
-                        self._recording.flush(timeout_sec=0)
-                except Exception:
-                    LOG.exception("Simulation telemetry failed")
-                    if job is not None:
-                        self._pending = None
-                        failed = {
-                            **job.event, "status": "error", "message": "Could not stream the simulated motion.",
-                        }
-                        self._set_state(job.start_event["revision"], job.scene, failed)
-                        try:
-                            self._last_time_s = self._timeline_time(monotonic())
-                            self._recording.note(self._last_time_s, failed["message"], idle=True)
-                            self._recording.flush(timeout_sec=0)
-                        except Exception:
-                            LOG.exception("Could not log the failed simulation")
-                interval = PLAYBACK_INTERVAL if self._pending is not None else IDLE_INTERVAL
-            self._wake.wait(max(0., interval - (monotonic() - now)))
-            self._wake.clear()
+                simulator = self._simulator
+            if simulator is None:
+                self._wake.wait()
+                self._wake.clear()
+                continue
+            try:
+                event = simulator.read(timeout=0.25)
+            except (EOFError, OSError, ValueError):
+                event = None
+            with self.recording_access:
+                if simulator is not self._simulator:
+                    continue
+                if event is not None:
+                    self._tick(event)
+                    continue
+                if simulator.alive:
+                    continue
+                self._simulator = None
+                self._paused_at = monotonic()
+                self._simulation_status("Simulator process exited.")
+            simulator.close()
 
     def edit(self, payload):
         operation = payload.get("operation")
@@ -341,8 +413,8 @@ class ControllerSession:
         if plan["status"] != "success":
             return self._publish(scene, event)
         try:
-            trajectory = self._compile(plan, scene)
-        except MotionIKError as exc:
+            trajectory = self._compile(plan, scene, background=True)
+        except (MotionIKError, RuntimeError) as exc:
             return self._publish(scene, {**event, "status": "error", "message": str(exc)})
         updated = _normalize_scene({**scene, "objects": plan["final_scene"]["objects"]})
         event["message"] = f"Simulated {len(plan['actions'])} actions."

@@ -14,6 +14,8 @@ Edits and completed commands update the session scene, and each new command
 starts from the previous simulated arm pose.
 The controller plays motion in real time in a background worker. You can
 close the browser while a command runs. Scene edits are available between runs.
+Use **Stop simulator** to shut down the simulator process. **Start simulator**
+launches a new process and resumes unfinished playback in the active recording.
 
 Use `--no-window` to serve [the controller](http://127.0.0.1:8775/) without
 opening Firefox. The desktop panel uses `xprop` from `x11-utils`. Set

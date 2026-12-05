@@ -66,12 +66,12 @@ textarea { display: block; min-height: 3.5rem; resize: vertical; }
 main { padding-block: 0.52rem 0.7rem; }
 .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 0.58rem; }
 .command-panel, .scene-panel { padding: 0.58rem; }
-.command-panel h2 { margin-bottom: 0.4rem; }
+.command-heading { display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; margin-bottom: 0.4rem; }
 .command-panel h2 label { color: inherit; font: inherit; }
 .command-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.48rem; margin-top: 0.45rem; }
 .message { min-height: 2rem; padding: 0.38rem 0.16rem; color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
 .message[data-kind="success"] { color: var(--accent); }
-.message[data-kind="running"] { color: #f6d38f; }
+.message[data-kind="running"], .message[data-kind="stopped"] { color: #f6d38f; }
 .message[data-kind="error"] { color: #ffb3b3; }
 .scene-header { display: flex; align-items: center; justify-content: space-between; gap: 0.36rem; margin-bottom: 0.45rem; }
 .scene-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; flex: 0 0 auto; gap: 0.38rem; }

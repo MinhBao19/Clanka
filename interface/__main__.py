@@ -145,6 +145,7 @@ class ControllerHandler(BaseHTTPRequestHandler):
         operation = {
             "/api/scene": controller.edit, "/api/run": controller.run,
             "/api/recordings": controller.new_recording,
+            "/api/simulation": controller.set_simulation,
         }.get(self.path)
         if operation is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Route not found."})
@@ -158,12 +159,15 @@ class ControllerHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.CONFLICT, {"error": "The controller is busy.", "state": controller.state})
             return
         try:
-            if controller.state["running"]:
+            if controller.state["running"] and self.path != "/api/simulation":
                 status = HTTPStatus.CONFLICT
                 response = {"error": "A simulation is running.", "state": controller.state}
             elif payload["revision"] != controller.state["revision"]:
                 status = HTTPStatus.CONFLICT
                 response = {"error": "The scene changed. Review it and retry.", "state": controller.state}
+            elif self.path == "/api/run" and not controller.state["simulation_running"]:
+                status = HTTPStatus.CONFLICT
+                response = {"error": "Start the simulator before running a command.", "state": controller.state}
             else:
                 status = HTTPStatus.OK
                 response = operation(payload)
