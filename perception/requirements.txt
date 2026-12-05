@@ -1,0 +1,13 @@
+# Computer vision
+opencv-python
+numpy
+
+# AI object recognition
+ultralytics
+mediapipe
+
+# Configuration
+PyYAML
+
+# Testing
+pytest
