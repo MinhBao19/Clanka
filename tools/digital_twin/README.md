@@ -10,11 +10,11 @@ uses the same agent directly for reviewed inference commands. Native twin
 controls cover all 14 arm joints. The tabletop controller can also use the
 electric gripper on its selected arm.
 
-Motors are assumed already enabled. The agent permits commands by default and
-the gateway enters **drive** after its initial healthy connection. No movement
-is requested until a digital arm edit arrives. It never enables motors, clears
-faults or releases an emergency stop. Use `--follow-only` on both processes for
-observation/hand-guidance only.
+Motors are assumed already enabled. The local Kinetic launcher defaults to
+following joint feedback. When you run the Python agent directly, pass
+`--follow-only` for observation and hand guidance. The native twin gateway
+also accepts `--follow-only`. The software never enables motors, clears
+faults or releases an emergency stop.
 
 ## Prepare
 
@@ -85,16 +85,44 @@ the repository root. Reuse your existing ignored `.env.twin` if present.
 ```bash
 umask 077
 test -f .env.twin || python3 -c 'import secrets; print("export BAXTER_TWIN_TOKEN=" + secrets.token_hex(32))' > .env.twin
-ssh ruser@192.168.0.10 'mkdir -p ~/clanka-twin'
-scp -p tools/digital_twin/{ros_agent,baxter_arm,core,compat,http_util}.py \
-  .env.twin ruser@192.168.0.10:clanka-twin/
 ```
 
 ## Run
 
-For inference commands, follow the tabletop controller guide after starting
-the SDK agent and SSH tunnel. The remaining steps start the separate native
-digital twin and gateway.
+### Local headless Kinetic SDK
+
+On a Linux VM with a wired route to Baxter, run the Clanka agent locally using
+the published Ubuntu 16.04 and ROS Kinetic SDK image. The launcher uses a
+pinned image digest with host networking. Docker pulls the image on first use.
+The launcher sources the image's prebuilt workspace and reads the token from
+the repository's `.env.twin` or the environment. [Baxter SDK Docker image](https://github.com/dabaspark/baxter_sdk_nvidia_any_os/blob/main/image/README.md)
+
+```bash
+./tools/digital_twin/start-kinetic.sh --robot-ip 192.168.0.10 --local-ip 192.168.0.20
+```
+
+Use `--robot-hostname NAME` if Baxter advertises a hostname that the container
+cannot resolve. Use the VM's address on Baxter's wired subnet for
+`--local-ip`. The agent listens at `127.0.0.1:8766`, so the controller and
+feedback viewer can connect locally. If you already run an agent or an SSH
+tunnel on that port, stop it before switching. Run only one Clanka agent per
+robot.
+
+Start in follow mode and check for fresh measured feedback. When you have
+exclusive command ownership and a reviewed collision-free motion, restart with
+`--motion`. Add `--electric-gripper right` or `--electric-gripper left` for the
+tabletop controller's selected arm. The launcher runs in the foreground, so
+Ctrl+C stops the agent.
+
+### Remote SDK and SSH tunnel
+
+For a separate SDK host, copy the agent and token from the repository root.
+
+```bash
+ssh ruser@192.168.0.10 'mkdir -p ~/clanka-twin'
+scp -p tools/digital_twin/{ros_agent,baxter_arm,core,compat,http_util}.py \
+  .env.twin ruser@192.168.0.10:clanka-twin/
+```
 
 **Terminal 1: robot/SDK host.** Source your existing Baxter SDK environment.
 The Kinetic setup below only loads base ROS; your workspace may also require
@@ -113,6 +141,12 @@ python ros_agent.py
 ```bash
 ssh -N -L 8766:127.0.0.1:8766 ruser@192.168.0.10
 ```
+
+### Local controller and viewer
+
+After starting the SDK agent, use the [tabletop controller guide](../../interface/README.md#run-a-tabletop-command-on-baxter)
+for inference commands. The remaining steps start the separate native digital
+twin and gateway.
 
 **Terminal 3 on the viewer computer.** Run the gateway from the repository root.
 Keep RobotSim running on port 8001.
@@ -188,10 +222,10 @@ between the agent and Baxter uses the existing SDK configuration.
 
 ## Monitor Baxter in the stock Rerun viewer
 
-Start the ROS agent with `python ros_agent.py --follow-only` on the SDK host
-and keep the SSH tunnel on local port 8766 open as shown above. From this repo
-on the viewer computer, set `BAXTER_TWIN_TOKEN` in the shell to the same secret
-used by the agent and use a Python environment with `motion/requirements.txt`
+Start the local Kinetic launcher in its default follow mode, or start the
+remote agent with `python ros_agent.py --follow-only` and open the SSH tunnel on
+port 8766. On the viewer computer, set `BAXTER_TWIN_TOKEN` in the shell to the
+agent's token and use a Python environment with `motion/requirements.txt`
 installed. With the stock Rerun viewer listening on port 9877, run:
 
 ```bash
@@ -203,7 +237,7 @@ measured positions of all 14 arm joints and a 3D pose reconstructed from those
 angles. It also displays gripper opening when the agent reports it. The head
 and any gripper without feedback use their model defaults. This works alongside
 the simulator recording on Windows and Linux. The bridge reads the agent's
-state over the SSH tunnel and works without RobotSim or the twin gateway.
+state on local port 8766 and works independently of RobotSim and the twin gateway.
 Use `python -m tools.digital_twin.rerun_follow --layout` to make the feedback
 dashboard the default layout for `clanka`. The regular launch uses the
 existing viewer layout.
@@ -252,10 +286,9 @@ and a tunnel disconnect before attempting IK or viewport dragging. Confirm
 fault recovery requires a new drive selection and never replays the old edit.
 These are hardware acceptance checks, not results established by unit tests.
 
-No physical Baxter or ROS Kinetic runtime was connected during development.
-Mocked tests cover routing, guards and connection failures. Python 2.7 support
-is implemented for the agent but must be exercised on your SDK computer.
-Hardware commissioning, ROS networking and topic-rate checks remain.
+Mocked tests cover routing, guards, connection failures, and paired Rerun
+telemetry. Use the hardware acceptance checks above when commissioning a
+robot or switching SDK environments.
 
 Protocol references: [official JointCommand](https://github.com/RethinkRobotics/baxter_common/blob/master/baxter_core_msgs/msg/JointCommand.msg),
 [assembly state](https://github.com/RethinkRobotics/baxter_common/blob/master/baxter_core_msgs/msg/AssemblyState.msg),

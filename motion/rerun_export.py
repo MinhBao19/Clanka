@@ -38,7 +38,9 @@ ACTION_LABELS = {"reach": "Reach", "reach_left": "Reach L", "tilt_right": "Tilt 
 PHASE_LABELS = {"approach": "Prep", "capture": "Motion", "transport": "Carry",
                 "pregrasp": "Prep", "hold_tilt": "Hold"}
 JOINT_MODE_COLORS = {"IK": (94, 169, 236), "Recorded": (246, 172, 67),
-                     "Gesture": (222, 143, 84), "Keyframe": (177, 134, 227), "Hold": (124, 135, 146)}
+                     "Gesture": (222, 143, 84), "Keyframe": (177, 134, 227), "Hold": (124, 135, 146),
+                     "Measured": (85, 202, 168)}
+HARDWARE_PATH = "telemetry/hardware"
 OBJECT_TRAILS = "world/trails/objects"
 TOOL_TRAILS = {
     "world/trails/tool_target": ("tool_target", (241, 165, 82)),
@@ -71,10 +73,11 @@ def _fixed_ranges(samples, model, object_styles):
         "orientation_error": (0., 1.05 * max(0.06, float(rotation.max()))),
         "plan": (-1.5, max(1.5, plan_peak + 0.5)),
         "object_size": (0., max(1., max((1.05 * max(size) for _, size in object_styles.values()), default=0.))),
+        "hardware_error": (0., 0.1),
     }
 
 
-def _blueprint(active_arm, ranges, object_poses, *, show_controller=False):
+def _blueprint(active_arm, ranges, object_poses, *, show_controller=False, show_hardware=False):
     window_start = rrb.TimeRangeBoundary.cursor_relative(seconds=-LIVE_HISTORY_S)
     window_end = rrb.TimeRangeBoundary.cursor_relative()
     query = rrb.VisibleTimeRanges(timeline=TIMELINE, start=window_start, end=window_end)
@@ -89,6 +92,14 @@ def _blueprint(active_arm, ranges, object_poses, *, show_controller=False):
         )
 
     arms = sorted(ARM_NAMES, key=lambda arm: arm != active_arm)
+    hardware_plots = []
+    if show_hardware:
+        hardware_plots = [
+            *(plot(f"{arm.title()} hardware angles (rad)",
+                   [f"/{HARDWARE_PATH}/{arm}/{kind}" for kind in ("measured", "target")], "positions")
+              for arm in arms),
+            plot("Hardware tracking error (rad)", f"/{HARDWARE_PATH}/tracking_error_rad", "hardware_error"),
+        ]
     speed_paths = [f"/telemetry/baxter/{arm}/velocities" for arm in arms]
     gripper_paths = [f"/telemetry/baxter/{arm}/gripper_open" for arm in arms]
     positions = [np.asarray(pose)[:3, 3] for pose in object_poses.values()]
@@ -115,6 +126,7 @@ def _blueprint(active_arm, ranges, object_poses, *, show_controller=False):
         ),
         rrb.Vertical(
             rrb.Tabs(
+                *hardware_plots,
                 *(plot(f"{arm.title()} angles (rad)", f"/telemetry/baxter/{arm}/positions", "positions")
                   for arm in arms),
                 plot("Joint speed (rad/s)", speed_paths, "velocities"),
@@ -288,12 +300,23 @@ def _static_robot(recording, model, names):
         )
 
 
+def _rendered_positions(sample, arm):
+    if hardware := sample.get("hardware"):
+        return hardware["positions_rad"][arm]
+    return sample[arm]["positions_rad"]
+
+
+def _rendered_opening(sample, arm):
+    hardware = sample.get("hardware") or {}
+    return hardware.get("gripper_open", {}).get(arm, sample[arm]["gripper_open"])
+
+
 def _link_poses(model, samples):
     return [
         model.links(
-            sample["left"]["positions_rad"],
-            sample["right"]["positions_rad"],
-            grippers={arm: sample[arm]["gripper_open"] for arm in ARM_NAMES},
+            _rendered_positions(sample, "left"),
+            _rendered_positions(sample, "right"),
+            grippers={arm: _rendered_opening(sample, arm) for arm in ARM_NAMES},
         )
         for sample in samples
     ]
@@ -418,6 +441,29 @@ def _log_rows(recording, time_s, rows):
         recording.log(path, row, strict=True)
 
 
+def _write_hardware_readings(recording, samples):
+    readings = [sample for sample in samples if sample.get("hardware")]
+    if not readings:
+        return
+    times = _time([sample["time_s"] for sample in readings])
+    errors = [
+        np.max(np.abs(np.asarray(sample["hardware"]["target_rad"])
+                      - sample["hardware"]["positions_rad"][sample["active_arm"]]))
+        for sample in readings
+    ]
+    _scalars(recording, f"{HARDWARE_PATH}/tracking_error_rad", times, errors)
+    _scalars(recording, f"{HARDWARE_PATH}/feedback_age_s", times,
+             [sample["hardware"]["feedback_age_s"] for sample in readings])
+    for arm in ARM_NAMES:
+        _scalars(recording, f"{HARDWARE_PATH}/{arm}/measured", times,
+                 [sample["hardware"]["positions_rad"][arm] for sample in readings])
+        targets = [sample for sample in readings if sample["active_arm"] == arm]
+        if targets:
+            _scalars(recording, f"{HARDWARE_PATH}/{arm}/target",
+                     _time([sample["time_s"] for sample in targets]),
+                     [sample["hardware"]["target_rad"] for sample in targets])
+
+
 def _sample_batch(recording, samples, link_poses, objects, *, live=False, include_clock=True):
     times = [sample["time_s"] for sample in samples]
     if live and len(samples) == 1:
@@ -428,6 +474,7 @@ def _sample_batch(recording, samples, link_poses, objects, *, live=False, includ
         for path, values, write in _sample_data(samples, link_poses, objects):
             if include_clock or path != CLOCK_PATH:
                 write(recording, path, indexes, values)
+    _write_hardware_readings(recording, samples)
 
 
 def _joint_locks(recording, samples, previous):
@@ -470,10 +517,12 @@ def _joint_marker_frame(sample, poses, arm, anchors, active_arm):
     positions, colors, labels = [], [], []
     # Offset the markers toward the viewing side so the meshes do not hide them.
     callout = np.array([0.065, 0.045 if arm == "left" else -0.045, 0.028])
-    for (name, body, anchor), angle in zip(anchors, sample[arm]["positions_rad"]):
+    for (name, body, anchor), angle in zip(anchors, _rendered_positions(sample, arm)):
         pose = poses[body]
         positions.append(tuple(pose[:3, :3] @ anchor + pose[:3, 3] + callout))
-        if arm != sample.get("active_arm", active_arm) or sample["action_index"] < 0:
+        if sample.get("hardware"):
+            mode = "Measured"
+        elif arm != sample.get("active_arm", active_arm) or sample["action_index"] < 0:
             mode = "Hold"
         elif sample.get("control_mode") == "recorded":
             mode = "Recorded" if name in sample["locked_joints_rad"] else "Hold"
@@ -680,6 +729,12 @@ def _static_recording(stream, trajectory, *, controller=False, show_table=True):
                 rr.SeriesLines(names=names, colors=ARM_PALETTE, **style),
                 static=True,
             )
+        if controller and not show_table:
+            for item, alpha in (("measured", 255), ("target", 120)):
+                stream.log(f"{HARDWARE_PATH}/{arm}/{item}", rr.SeriesLines(
+                    names=[f"{name} {item}" for name in names],
+                    colors=[(*color, alpha) for color in ARM_PALETTE], **style,
+                ), static=True)
     if controller:
         for path in (
             *(f"baxter/{arm}/gripper_open" for arm in ARM_NAMES),
@@ -849,7 +904,8 @@ class ControllerRecording:
             ranges = _fixed_ranges(samples, model, styles)
             # Session axes stay fixed as motion clips and scene objects are added.
             ranges.update(position_error=(0., 0.6), orientation_error=(0., np.pi), plan=(-1.5, 64.5))
-            view = _blueprint(trajectory["active_arm"], ranges, samples[0]["object_poses"], show_controller=True)
+            view = _blueprint(trajectory["active_arm"], ranges, samples[0]["object_poses"],
+                              show_controller=True, show_hardware=not self._show_table)
             view.save(APPLICATION_ID, self._blueprint_path)
             stream.send_blueprint(view, make_active=self._live, make_default=True)
             stream.send_recording_name(APPLICATION_ID)
@@ -884,8 +940,8 @@ class ControllerRecording:
                 self._live_trails.pop((OBJECT_TRAILS, object_id), None)
 
     def _link_poses(self, sample, model):
-        positions = tuple(tuple(sample[arm]["positions_rad"]) for arm in ARM_NAMES)
-        openings = tuple(sample[arm]["gripper_open"] for arm in ARM_NAMES)
+        positions = tuple(tuple(_rendered_positions(sample, arm)) for arm in ARM_NAMES)
+        openings = tuple(_rendered_opening(sample, arm) for arm in ARM_NAMES)
         configuration = (model, positions, openings)
         if configuration != self._link_configuration:
             self._last_link_poses = model.links(*positions, grippers=dict(zip(ARM_NAMES, openings)))
@@ -950,7 +1006,12 @@ class ControllerRecording:
         if self._idle_rows is None:
             sample = {**self._last_sample, "time_s": time_s, "action_index": -1, "locked_joints_rad": {}}
             for arm in ARM_NAMES:
-                sample[arm] = {**sample[arm], "velocities_rad_s": [0.] * len(sample[arm]["positions_rad"])}
+                positions = _rendered_positions(sample, arm)
+                sample[arm] = {
+                    **sample[arm], "positions_rad": positions, "gripper_open": _rendered_opening(sample, arm),
+                    "velocities_rad_s": [0.] * len(positions),
+                }
+            sample.pop("hardware", None)
             poses = self._link_poses(sample, model)
             self._idle_transforms = _robot_transform_columns([poses])
             self._idle_rows = [(path, row) for path, row in _sample_rows(sample, None, self._objects)
