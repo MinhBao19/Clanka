@@ -287,6 +287,7 @@ def main(argv=None):
     hardware_mode.add_argument("--hardware-calibration", type=Path, help="Measured tabletop calibration JSON")
     hardware_mode.add_argument("--demo-arm-udp", action="store_true",
                                help="Enable explicit replay of a saved simulation on Baxter over UDP")
+    hardware_mode.add_argument("--simulation-only", action="store_true", help="Show simulation controls only")
     parser.add_argument("--hardware-agent-port", type=int, default=8766, help="Local Baxter ROS agent tunnel port")
     parser.add_argument("--backend", type=int, metavar="PANEL_PID", help=argparse.SUPPRESS)
     parser.add_argument(
@@ -297,6 +298,7 @@ def main(argv=None):
     delivery.add_argument("--connect", help="stream to an existing Rerun proxy URL")
     delivery.add_argument("--record-only", action="store_true", help="write recordings without a viewer")
     args = parser.parse_args(argv)
+    args.demo_arm_udp = not (args.hardware_calibration or args.simulation_only)
     if args.hardware_calibration and args.scene is None:
         parser.error("--hardware-calibration requires a measured --scene file")
     if not 1 <= args.hardware_agent_port <= 65535:

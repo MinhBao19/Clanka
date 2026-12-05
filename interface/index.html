@@ -44,7 +44,8 @@
           <div class="command-controls">
             <label class="sr-only" for="model">Decision model</label>
             <select id="model" name="model" required></select>
-            <button id="simulate" class="primary" type="submit">Simulate</button>
+            <button id="hardware-execute" class="primary" type="button" disabled>Execute on Baxter</button>
+            <button id="simulate" type="submit">Simulate only</button>
             <button id="hardware-preview" type="button" disabled>Preview</button>
           </div>
         </fieldset>
@@ -52,7 +53,6 @@
       <div id="hardware-controls" hidden>
         <p id="hardware-plan" class="muted"></p>
         <button id="hardware-align" type="button">Copy Baxter pose to sim</button>
-        <button id="hardware-execute" type="button" hidden>Execute on Baxter</button>
         <button id="hardware-stop" type="button" hidden>Stop Baxter command</button>
       </div>
     </section>

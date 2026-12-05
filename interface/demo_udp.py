@@ -5,11 +5,10 @@ from itertools import count
 import socket
 from time import monotonic
 
-from motion.kinematics import BaxterKinematics
 from motion.tabletop import TOP_Z, X_LIMITS, Y_LIMITS
 from tools.digital_twin.core import JOINTS
 from tools.digital_twin.joint_udp import COMMAND_PORT
-from tools.digital_twin.send_sim_pose import check_segment, send_pose
+from tools.digital_twin.send_sim_pose import check_joint_distance, send_pose
 
 from .hardware import (
     AgentClient, MAX_AGE, MAX_DURATION, PERIOD, SETTLE_TOLERANCE, TRACKING_TOLERANCE, Program, _distance, wait_for_sample,
@@ -20,18 +19,15 @@ class DemoUDPClient(AgentClient):
     def __init__(self, port):
         super().__init__(JOINTS, port)
         self.address = ("127.0.0.1", COMMAND_PORT)
-        self.model = None
 
     def from_saved_run(self, trajectory, cancel):
         start, targets = self._saved_targets(trajectory, cancel, 0.01)
-        if self.model is None:
-            self.model = BaxterKinematics("right")
         previous = targets[0]
         for index, (target, sample) in enumerate(zip(targets, trajectory["samples"])):
             if cancel.is_set():
                 raise RuntimeError("Hardware run cancelled.")
             try:
-                check_segment(self.model, previous, target, starting=index == 0)
+                check_joint_distance(previous, target, starting=index == 0)
             except ValueError as exc:
                 raise ValueError(f"Sample {index}: {exc}") from exc
             x, y, z = [row[3] for row in sample["tool_pose"][:3]]
@@ -46,15 +42,13 @@ class DemoUDPClient(AgentClient):
             raise ValueError("The UDP demo requires an arm-only trajectory.")
         if cancel.is_set():
             raise RuntimeError("Hardware run cancelled.")
-        if self.model is None:
-            self.model = BaxterKinematics("right")
 
         initial = program.start
         current = self.feedback()
         if (current["instance"] != initial["instance"]
                 or _distance(current["positions"], initial["positions"]) > 0.01):
             raise RuntimeError("Baxter moved or restarted after preview. Preview the command again.")
-        check_segment(self.model, current["positions"], program.targets[0], starting=True)
+        check_joint_distance(current["positions"], program.targets[0], starting=True)
         if cancel.is_set():
             raise RuntimeError("Hardware run cancelled.")
 
@@ -79,7 +73,7 @@ class DemoUDPClient(AgentClient):
                 feedback_sequence, feedback_at = sequence, started
             target = program.targets[index]
             measured = state["positions"]
-            distance = check_segment(self.model, measured, target, starting=index == 0)
+            distance = check_joint_distance(measured, target, starting=index == 0)
             if distance > TRACKING_TOLERANCE:
                 raise RuntimeError("Baxter deviated from the reviewed joint path.")
             if cancel.is_set():

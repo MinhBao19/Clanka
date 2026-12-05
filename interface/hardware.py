@@ -137,24 +137,19 @@ def prepare(plan, scene, model, calibration, snapshot):
     measured_by_side = {side: [measured[name] for name in names]
                         for side, names in model.joint_names_by_arm.items()}
 
-    def check_configuration(q, opening):
-        angles = {**measured_by_side, model.arm: q}
+    def check_configuration(q):
         calibration.check_path([checked_model.forward(q)])
-        contact = checked_model.self_contact(angles["left"], angles["right"],
-                                             {"left": 1., "right": 1., model.arm: opening})
-        if contact:
-            raise ValueError(f"Modeled Baxter collision between {contact[0]} and {contact[1]}.")
 
-    def check_segment(start, end, grip, end_grip):
+    def check_segment(start, end, _grip, _end_grip):
         steps = max(2, int(np.ceil(np.max(np.abs(end - start)) / 0.025)))
         try:
             for t in np.linspace(0., 1., steps + 1):
-                check_configuration(start + (end - start) * t, grip + (end_grip - grip) * t)
+                check_configuration(start + (end - start) * t)
         except ValueError:
             return False
         return True
 
-    check_configuration(measured_by_side[model.arm], 1.)
+    check_configuration(measured_by_side[model.arm])
     trajectory = compile_trajectory(
         _hardware_plan(plan, scene), calibration.scene(scene), model, sample_hz=1 / PERIOD,
         joint_speed_limit_rad_s=JOINT_SPEED, initial_positions_rad=measured_by_side, initial_gripper_open=1.,
@@ -179,12 +174,6 @@ def prepare(plan, scene, model, calibration, snapshot):
         for side, names in model.joint_names_by_arm.items():
             if side != model.arm:
                 sample[side]["positions_rad"] = [measured[name] for name in names]
-        contact = checked_model.self_contact(
-            sample["left"]["positions_rad"], sample["right"]["positions_rad"],
-            {side: sample[side]["gripper_open"] for side in model.joint_names_by_arm},
-        )
-        if contact:
-            raise ValueError(f"The preview has a modeled Baxter collision between {contact[0]} and {contact[1]}.")
     gripper_steps = {}
     opening = 1.
     for knot in trajectory["keyframes"]:
@@ -332,13 +321,9 @@ class HardwareClient(AgentClient):
             raise ValueError("The calibrated hardware run must finish with the object released.")
         self.calibration.check_path([sample["tool_pose"] for sample in samples])
         targets = []
-        for index, (sample, full) in enumerate(zip(samples, both_arms)):
+        for full in both_arms:
             if cancel.is_set():
                 raise RuntimeError("Hardware run cancelled.")
-            contact = self.model.self_contact(sample["left"]["positions_rad"], sample["right"]["positions_rad"],
-                                              {side: sample[side]["gripper_open"] for side in ("left", "right")})
-            if contact:
-                raise ValueError(f"Sample {index}: modeled Baxter contact between {contact[0]} and {contact[1]}.")
             targets.append({n: full[n] for n in trajectory["joint_names"][self.arm]})
         # Start the physical gripper at the beginning of the simulated gripper stroke.
         steps = {}

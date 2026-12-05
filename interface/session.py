@@ -151,9 +151,12 @@ class ControllerSession:
                 size = os.fstat(source.fileno()).st_size
             yield source, size
 
-    def _compile(self, actions, scene, *, background=False):
+    def _compile(self, actions, scene, *, background=False, measured=None):
         initial = {}
-        if self._arms_state is not None:
+        if measured is not None:
+            initial["initial_positions_rad"] = {side: [measured[name] for name in names]
+                                                for side, names in self.model.joint_names_by_arm.items()}
+        elif self._arms_state is not None:
             initial = {
                 "initial_positions_rad": {arm: sample["positions_rad"] for arm, sample in self._arms_state.items()},
                 "initial_gripper_open": {arm: sample["gripper_open"] for arm, sample in self._arms_state.items()},
@@ -294,6 +297,7 @@ class ControllerSession:
                 "preview": None if preview is None else {
                     "id": preview.run_id,
                     "command": preview.event["command"],
+                    "mode": preview.event["mode"],
                     "actions": [action["action"] for action in preview.event["plan"]["actions"]],
                     "arms": sorted({frame["active_arm"] for frame in preview.trajectory["samples"]
                                     if frame["action_index"] >= 0}),
@@ -354,7 +358,8 @@ class ControllerSession:
         try:
             if job is not None and kind == "samples":
                 self._advance(job, now, *sample_range)
-            elif job is None and kind == "idle" and not self._write_hardware_feedback():
+            elif (job is None and kind == "idle" and not self._write_hardware_feedback()
+                  and self._hardware_worker is None):
                 self._last_time_s = self._timeline_time(now)
                 self._recording.write_idle(self._last_time_s, self._telemetry_model)
         except Exception as exc:
@@ -537,15 +542,18 @@ class ControllerSession:
     def run(self, payload):
         return self.animate(payload)
 
+    def _command_scene(self):
+        if self._camera is None:
+            return self.state["scene"]
+        snapshot = self._camera.scene()
+        return {**_normalize_scene(snapshot), "observation_time_s": snapshot["observation_time_s"]}
+
     def animate(self, payload):
-        scene = self.state["scene"]
-        if self._camera is not None:
-            try:
-                snapshot = self._camera.scene()
-                scene = {**_normalize_scene(snapshot), "observation_time_s": snapshot["observation_time_s"]}
-            except ValueError as exc:
-                return self._publish({"frame_id": "base", "objects": []},
-                                     {"kind": "animation", "status": "error", "message": str(exc)})
+        try:
+            scene = self._command_scene()
+        except ValueError as exc:
+            return self._publish({"frame_id": "base", "objects": []},
+                                 {"kind": "animation", "status": "error", "message": str(exc)})
         event = self._plan(payload, scene, animation_only=True)
         if event["status"] != "success":
             return self._publish(scene, event)
@@ -572,19 +580,35 @@ class ControllerSession:
     def hardware_execute(self, payload):
         with self.recording_access:
             self._check_open()
-            run = self._preview
-            if (self._hardware is None or run is None or payload.get("preview_id") != run.run_id
-                    or payload.get("confirmed") is not True):
-                raise ValueError("Select the current simulated run before executing on Baxter.")
+            if self._hardware is None or payload.get("confirmed") is not True:
+                raise ValueError("Use Execute on Baxter in a hardware-enabled controller.")
+            run = None
+            preview_id = payload.get("preview_id")
+            if preview_id is not None:
+                run = self._preview
+                if run is None or run.run_id != preview_id:
+                    raise ValueError("The selected run changed. Refresh the controller.")
+                if any(k in payload and payload[k] != run.event[k] for k in ("command", "mode")):
+                    raise ValueError("The selected run belongs to a different command or model.")
+                scene, command = run.scene, run.event
+            else:
+                if not isinstance(payload.get("command"), str) or not payload["command"].strip():
+                    raise ValueError("Enter a command to execute on Baxter.")
+                if payload.get("mode") not in MODES:
+                    raise ValueError("Select a decision model.")
+                scene = self._command_scene()
+                command = {"command": payload["command"].strip(), "mode": payload["mode"]}
+
             self._preview = None
             self._hardware_cancel.clear()
             revision = self.state["revision"] + 1
-            event = {**run.event, "kind": "hardware", "status": "running",
-                     "message": "Checking the saved targets for Baxter playback.", "preview_id": run.run_id}
-            worker = Thread(target=self._execute_hardware, args=(run.trajectory, revision, run.scene, event),
+            event = {**command, "kind": "hardware", "status": "running",
+                     "message": "Preparing synchronized simulation and Baxter playback.",
+                     "preview_id": preview_id or uuid4().hex}
+            worker = Thread(target=self._execute_hardware, args=(run, revision, scene, event),
                             name="clanka-hardware", daemon=True)
             self._hardware_worker = worker
-            state = self._set_state(revision, run.scene, event, running=True)
+            state = self._set_state(revision, scene, event, running=True)
             worker.start()
             return state
 
@@ -600,6 +624,7 @@ class ControllerSession:
 
     def _write_hardware_feedback(self):
         samples = []
+        readings = []
         names = self._telemetry_model.joint_names_by_arm
         while True:
             try:
@@ -613,14 +638,13 @@ class ControllerSession:
             else:
                 openings = {side: (state["grippers"].get(side) or {}).get("opening", planned[side]["gripper_open"])
                             for side in names}
-            tool_pose = self._telemetry_model.links(measured["left"], measured["right"], openings)[f"{arm}_gripper_tcp"]
             self._last_time_s = self._timeline_time(received)
-            samples.append({
-                **planned, "time_s": self._last_time_s,
-                "tool_target": planned["tool_pose"],
-                "tool_pose": tool_pose.tolist(),
+            # One accepted target clocks both the simulated frame and the physical telemetry.
+            samples.append({**planned, "time_s": self._last_time_s})
+            readings.append({
+                "time_s": self._last_time_s, "active_arm": arm,
                 "hardware": {"positions_rad": measured, "target_rad": [target[name] for name in names[arm]],
-                             "feedback_age_s": state["feedback_age"], "gripper_open": openings},
+                             "feedback_age_s": state["feedback_age"]},
             })
             self._arms_state = {
                 side: {**planned[side], "positions_rad": measured[side], "gripper_open": openings[side]}
@@ -628,12 +652,28 @@ class ControllerSession:
             }
         if samples:
             self._recording.write_samples(samples, self._telemetry_model)
+            self._recording.write_hardware_readings(readings)
         return bool(samples)
 
-    def _execute_hardware(self, trajectory, revision, scene, event):
+    def _execute_hardware(self, run, revision, scene, event):
         try:
+            if run is None:
+                measured = self._hardware.feedback()["positions"]
+                planned = self._plan(event, scene)
+                if planned["status"] != "success":
+                    raise ValueError(planned["message"])
+                if self._hardware_cancel.is_set():
+                    raise RuntimeError("Hardware run cancelled.")
+                event.update(plan=planned["plan"], decision=planned["decision"])
+                trajectory = self._compile(event["plan"], scene, background=True, measured=measured)
+                with self._stage_trajectory(trajectory, revision, scene, event["preview_id"]):
+                    self._check_open()
+            else:
+                trajectory = run.trajectory
+            if self._hardware_cancel.is_set():
+                raise RuntimeError("Hardware run cancelled.")
             program = self._hardware.from_saved_run(trajectory, self._hardware_cancel)
-            event = {**event, "message": "Replaying the saved run on Baxter."}
+            event = {**event, "message": "Playing the simulation and Baxter together."}
             with self.recording_access:
                 self._check_open()
                 if self._hardware_cancel.is_set():
@@ -644,8 +684,6 @@ class ControllerSession:
                     program.trajectory, scene, self._telemetry_model,
                     controller={**event, "revision": revision}, time_s=self._last_time_s,
                 )
-                preview_start = {**program.trajectory["samples"][0], "time_s": self._last_time_s}
-                self._recording.write_samples([preview_start], self._telemetry_model)
             self._hardware.execute(
                 program, self._hardware_cancel,
                 on_feedback=lambda index, target, state: self._queue_hardware_feedback(program, index, target, state),

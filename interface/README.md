@@ -114,7 +114,7 @@ controller object list use metric positions in the Baxter base frame. The suppli
 perception profile recognises soda cans and cups. For different props, configure
 the detector labels and measured dimensions in the perception configuration.
 
-**Simulate** takes one scene snapshot, plans the command and saves the joint samples.
+**Simulate only** takes one scene snapshot, plans the command and saves the joint samples.
 The revision directory contains `trajectory.json` with both arms' joint names,
 positions in radians and relative sample times, and `scene.json` with the source
 and run ID. **Preview** plays that same run again. A new camera frame can update
@@ -143,12 +143,18 @@ source .env.twin
 python -m interface --demo-arm-udp --arm right
 ```
 
-To start the simulated arms at Baxter’s measured pose, click **Copy Baxter pose to sim**
-before **Simulate**. This action reads joint angles. Click **Execute on Baxter** to
-send the selected run’s targets to the local agent at `127.0.0.1:5007`. A starting
-pose mismatch or agent fault appears in the controller. To change the starting
-pose, copy the current angles and simulate a new run. **Stop Baxter command**
-remains available during physical playback.
+Enter the command and click **Execute on Baxter**. For a new command, the
+controller snapshots the selected scene and compiles one trajectory from the
+measured arm positions. Each accepted target advances the simulated arms and
+objects in Rerun alongside physical playback. Measured joints and tracking error
+are logged on that timeline. **Stop Baxter command** cancels the run.
+
+**Simulate only** and **Preview** remain available for local playback. When the
+command, decision model and scene revision match a saved preview, **Execute on
+Baxter** reuses its exact samples. A starting pose mismatch appears in the
+controller. **Copy Baxter pose to sim** updates the starting pose for a new preview.
+The default controller enables the UDP arm interface. Use `--simulation-only` for
+a controller with only local playback controls.
 
 Use `--arm left` to change the default arm or `--hardware-agent-port` to change
 the local HTTP port for feedback and lease control. Launch with
@@ -208,10 +214,10 @@ port. On Windows, start the viewer first and use the same `python -m interface`
 command. Stop the Windows backend with Ctrl+C in its terminal.
 
 1. Optionally use **Copy Baxter pose to sim** to set the simulated starting pose.
-2. Enter the command and click **Simulate**. Review the saved run in Rerun.
+2. Enter the command and click **Simulate only**. Review the saved run in Rerun.
    **Preview** replays it locally as often as needed.
 3. Click **Execute on Baxter** once to replay it using the configured arm and electric gripper.
-   The adapter checks the measured start, joint limits, modeled contacts and calibrated
+   The adapter checks the measured start, joint limits and calibrated
    workspace. It schedules the saved targets by their relative timestamps and checks
    gripper acknowledgements before leaving a grasp or release. If Baxter cannot follow
    the saved motion or timing, the controller reports the failure.

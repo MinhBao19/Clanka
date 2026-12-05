@@ -1030,6 +1030,10 @@ class ControllerRecording:
             _states(self._stream, batch, self._commands, self._last_states)
             self._write_batch(batch, model, replay=replay)
 
+    def write_hardware_readings(self, readings):
+        """Log measured Baxter feedback alongside the corresponding simulated frames."""
+        _write_hardware_readings(self._stream, readings)
+
     def write_idle(self, time_s, model):
         """Sample the resting scene at the next simulator tick."""
         if self._idle_rows is None:

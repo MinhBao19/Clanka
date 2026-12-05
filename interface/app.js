@@ -87,7 +87,8 @@ function updateControls() {
   byId("hardware-controls").hidden = !hardware;
   byId("hardware-align").disabled = locked;
   const executeButton = byId("hardware-execute");
-  executeButton.hidden = !preview;
+  executeButton.hidden = !hardware;
+  byId("simulate").classList.toggle("primary", !hardware);
   executeButton.disabled = locked || !activeRecording;
   byId("hardware-stop").hidden = !hardware?.running;
   const mode = udpDemo ? `Physical Baxter over UDP · default ${hardware.arm} arm` : `Physical Baxter · ${hardware?.arm} arm`;
@@ -345,9 +346,18 @@ byId("hardware-align").addEventListener("click", () => {
 
 byId("hardware-execute").addEventListener("click", () => {
   const preview = state?.hardware?.preview;
-  if (editingLocked() || !preview || byId("recording-select").value) return;
-  fetchState("/api/hardware/execute", "Checking Baxter before execution…", {
-    revision: state.revision, preview_id: preview.id, confirmed: true,
+  if (editingLocked() || !state?.hardware || byId("recording-select").value) return;
+  const command = byId("command").value.trim();
+  if (!command) {
+    showMessage("Enter a command to execute on Baxter.", "error");
+    byId("command").focus();
+    return;
+  }
+  const mode = byId("model").value;
+  const reusePreview = preview && preview.command === command && preview.mode === mode;
+  fetchState("/api/hardware/execute", "Preparing simulation and Baxter playback…", {
+    revision: state.revision, command, mode, confirmed: true,
+    preview_id: reusePreview ? preview.id : null,
   });
 });
 

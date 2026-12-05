@@ -48,13 +48,18 @@ def load_model():
     return BaxterKinematics('right')
 
 
-def check_segment(model, measured, target, *, starting):
-    delta = {name: target[name] - measured[name] for name in JOINTS}
-    distance = max(abs(value) for value in delta.values())
+def check_joint_distance(measured, target, *, starting):
+    distance = max(abs(target[name] - measured[name]) for name in JOINTS)
     if starting and distance > 0.01:
         raise ValueError('Align RobotSim to within 0.01 rad of measured Baxter joint positions')
     if distance > 0.25:
         raise ValueError('Target exceeds 0.25 rad from measured position')
+    return distance
+
+
+def check_segment(model, measured, target, *, starting):
+    distance = check_joint_distance(measured, target, starting=starting)
+    delta = {name: target[name] - measured[name] for name in JOINTS}
     steps = max(1, ceil(distance / 0.025))
     for index in range(steps + 1):
         q = {side: [measured[n] + delta[n] * index / steps for n in names]
