@@ -3,6 +3,8 @@
 from collections.abc import Callable
 from math import cos, isclose, isfinite, sin
 
+from .directions import DIRECTIONS, distance_m
+
 Choose = Callable[[dict, str, dict[str, str]], str]
 
 INTENTS = {
@@ -12,6 +14,7 @@ INTENTS = {
     "poured_onto": "Pour liquid from one or more named sources onto a common target.",
     "wave": "Lift and wave each named object in the air, then return it to its starting pose.",
     "mix": "Pick up each named object and oscillate the wrist to mix its contents, then return it.",
+    "translate": "Move each named object from its current position in the requested direction.",
     "unsupported": "The command requests an action outside the other options.",
 }
 POUR_RELATIONS = {"poured_into", "poured_onto"}
@@ -209,18 +212,18 @@ def _ground_goal(scene: dict, command: str, choose: Choose) -> dict:
         choose,
         {**context, "stage": "ground_intent"},
         "What action does the command request? Distinguish moving a solid object from pouring "
-        "liquid. For pouring, distinguish into from onto. Waving and mixing work on the "
-        "named objects directly and require no separate destination. "
+        "liquid. For pouring, distinguish into from onto. A direction like ten centimeters left "
+        "requests a relative move. Relative moves, waving, and mixing need no destination object. "
         "Classify the request by the command, regardless of the objects' type tags.",
         INTENTS,
     )
     if relation == "unsupported":
-        return _result("unsupported", "Supported tasks include placing, pouring, waving, and mixing.")
+        return _result("unsupported", "Supported tasks include relative moves, placing, pouring, waving, and mixing.")
 
     context["relation"] = relation
     goal = {"relation": relation}
     target_id = None
-    if relation not in GESTURES:
+    if relation in RELATION_FIELDS:
         target_id = _select_object(
             choose, context, "ground_target",
             "Which object is the destination named in the command? Use all offered objects. "
@@ -229,9 +232,22 @@ def _ground_goal(scene: dict, command: str, choose: Choose) -> dict:
         if target_id is None:
             return _result("clarification_required", "Specify a unique destination in the scene.")
         context["target_id"] = goal["target_id"] = target_id
+    elif relation == "translate":
+        distance = distance_m(command)
+        if distance is None:
+            return _result("clarification_required", "Specify one positive distance with units, such as 10 cm.")
+        direction = _ask(
+            choose, {**context, "stage": "ground_direction"},
+            "Which single direction does the command request for all named objects? In the scene "
+            "frame, +X is forward, +Y is left, and +Z is up. Use clarify for an ambiguous direction.",
+            {**{key: key.replace("_", " ") for key in DIRECTIONS}, "clarify": "No single direction is clear."},
+        )
+        if direction == "clarify":
+            return _result("clarification_required", "Specify one direction for the move.")
+        goal.update(direction=direction, offset_m=[axis * distance for axis in DIRECTIONS[direction]])
 
     candidates = [obj["object_id"] for obj in scene["objects"] if obj["object_id"] != target_id]
-    if relation in GESTURES and not candidates:
+    if not candidates and target_id is None:
         return _result("clarification_required", "There are no objects in the scene.")
     counts = {f"count_{count}": count for count in range(1, len(candidates) + 1)}
     selection = _ask(
@@ -306,6 +322,34 @@ def _gesture_plan(scene: dict, goal: dict, max_steps: int | None) -> dict:
             {"action": "move_to", "purpose": "return", "object_id": object_id, "target_transform": origin},
             {"action": "release", "purpose": "return", "object_id": object_id},
         ])
+    scene["held_object_id"] = None
+    return _result("success", "The goal is satisfied in the simulated scene.", goal, steps, scene)
+
+
+def _translation_plan(scene: dict, goal: dict, max_steps: int | None) -> dict:
+    source_ids = _goal_object_ids(goal)
+    if max_steps is not None and max_steps < 3 * len(source_ids):
+        return _result("no_plan", f"The goal was not reached within {max_steps} steps.", goal)
+    objects = {obj["object_id"]: obj for obj in scene["objects"]}
+    moved = set(source_ids)
+    steps = []
+    for object_id in source_ids:
+        obj = objects[object_id]
+        transform = [row.copy() for row in obj["transform"]]
+        for row, offset in zip(transform[:3], goal["offset_m"]):
+            row[3] += offset
+        if not all(isfinite(row[3]) for row in transform[:3]):
+            return _result("no_plan", "The requested move produces a non-finite position.", goal)
+        steps.extend([
+            {"action": "pick_up", "object_id": object_id},
+            {"action": "move_to", "purpose": "translate", "object_id": object_id, "target_transform": transform},
+            {"action": "release", "object_id": object_id},
+        ])
+        obj["transform"] = transform
+    for object_id, obj in objects.items():
+        for field in ("on_target_id", "inside_target_id"):
+            if object_id in moved or obj[field] in moved:
+                obj[field] = None
     scene["held_object_id"] = None
     return _result("success", "The goal is satisfied in the simulated scene.", goal, steps, scene)
 
@@ -385,6 +429,8 @@ def plan(scene: dict, command: str, choose: Choose, *, max_steps: int | None = N
     goal = grounded["goal"]
     if goal["relation"] in GESTURES:
         return _gesture_plan(scene, goal, max_steps)
+    if goal["relation"] == "translate":
+        return _translation_plan(scene, goal, max_steps)
     if max_steps is None:
         steps_per_source = 6 if goal["relation"] in POUR_RELATIONS else 3
         max_steps = steps_per_source * len(_goal_object_ids(goal))

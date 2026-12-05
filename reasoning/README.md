@@ -71,6 +71,10 @@ sequence only after checking the goal and confirming the gripper is empty.
 
 - **Placement.** Pick up each named source, move it to the shared
   destination, and release it on or inside as requested.
+- **Relative move.** `Move the glass 10 cm left` picks it up and releases
+  it 10 cm from its starting position with the same rotation. The default
+  distance is 5 cm. Directions follow the scene axes (+X forward, +Y left,
+  +Z up). Horizontal diagonals use the stated total distance.
 - **Pouring.** Pick up the source, move it above the destination, tilt it,
   return it upright, and put it back at its original pose. The result
   distinguishes pouring into an object from pouring onto it. A command can

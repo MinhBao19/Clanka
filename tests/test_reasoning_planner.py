@@ -56,6 +56,45 @@ def test_places_on_existing_target_without_target_type_gate(scene):
     assert placements["glass_1"] == placements["mug_1"] == "coaster_1"
 
 
+@pytest.mark.parametrize("command, offset, sources", [
+    ("Move the glass 10 cm left.", [0, 0.10, 0], ["glass_1"]),
+    ("Move the glass to the right by 2 inches.", [0, -0.0508, 0], ["glass_1"]),
+    ("Nudge the coaster forward.", [0.05, 0, 0], ["coaster_1"]),
+    ("Shift the coaster 20 mm up.", [0, 0, 0.020], ["coaster_1"]),
+    ("Move the glass and coaster 10 cm back-left.", [-0.1 / 2**0.5, 0.1 / 2**0.5, 0],
+     ["glass_1", "coaster_1"]),
+    ("Move all items except the coaster slightly left.", [0, 0.05, 0], ["glass_1"]),
+])
+def test_directional_moves_keep_rotation_and_use_each_objects_start(scene, command, offset, sources):
+    scene["objects"][0]["on_target_id"] = "coaster_1"
+    original = copy.deepcopy(scene)
+    result = plan(scene, command, offline_choose)
+    assert result["status"] == "success", result
+    assert scene == original
+    assert result["goal"]["offset_m"] == pytest.approx(offset)
+    assert "target_id" not in result["goal"]
+    assert [a["action"] for a in result["actions"]] == ["pick_up", "move_to", "release"] * len(sources)
+    moves = [a for a in result["actions"] if a["action"] == "move_to"]
+    assert [a["object_id"] for a in moves] == sources
+    starts = {obj["object_id"]: obj["transform"] for obj in scene["objects"]}
+    ends = {obj["object_id"]: obj for obj in result["final_scene"]["objects"]}
+    for move in moves:
+        source = move["object_id"]
+        start = starts[source]
+        target = move["target_transform"]
+        assert [row[:3] for row in start] == [row[:3] for row in target]
+        assert [row[3] for row in target[:3]] == pytest.approx([row[3] + d for row, d in zip(start, offset)])
+        assert target == ends[source]["transform"]
+    assert ends["glass_1"]["on_target_id"] is None
+
+
+@pytest.mark.parametrize("command", ["Move the glass -10 cm left", "Move the glass 5 cm left by 10 cm"])
+def test_directional_moves_reject_invalid_distances(scene, command):
+    result = plan(scene, command, offline_choose)
+    assert result["status"] == "clarification_required"
+    assert result["actions"] == []
+
+
 def test_respects_unsupported_intent(scene):
     result = plan(scene, "play a song", offline_choose)
     assert result["status"] == "unsupported"

@@ -67,6 +67,18 @@ def test_drop_releases_object_at_the_requested_pose(scene, robot):
     assert trajectory["final_held_object_id"] is None
 
 
+def test_directional_move_plays_back_at_the_planned_pose(scene, robot):
+    plan = plan_request(scene, "Move the glass 10 cm left.", "offline")
+    trajectory = compile_trajectory(plan, scene, robot, sample_hz=12)
+    first, last = trajectory["samples"][0], trajectory["samples"][-1]
+    start = np.asarray(first["object_poses"]["glass_1"])
+    end = np.asarray(last["object_poses"]["glass_1"])
+    np.testing.assert_allclose(end[:3, 3] - start[:3, 3], [0, 0.1, 0])
+    np.testing.assert_array_equal(end[:3, :3], start[:3, :3])
+    assert last["object_poses"]["glass_1"] == plan["final_scene"]["objects"][0]["transform"]
+    assert trajectory["final_held_object_id"] is None
+
+
 @pytest.mark.parametrize("arm", ["right", "left"])
 @pytest.mark.parametrize("command, action, object_id", [
     ("Wave the glass around in the air.", "wave_object", "glass_1"),

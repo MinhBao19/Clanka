@@ -2,6 +2,8 @@
 
 import re
 
+from .directions import directional_move
+
 COMMANDS = (
     ("poured_into", re.compile(
         r"(?:pour|empty)\s+(?:the contents of\s+|from\s+)?(.+?)\s+(?:into|in)\s+(.+)",
@@ -71,6 +73,9 @@ def _source_references(source: str, objects: list[dict]) -> list[tuple[str, ...]
 
 def _parse_command(command: str) -> tuple[str, str, tuple[str, ...]] | None:
     command = re.sub(r"^please\s+", "", command.strip(), flags=re.IGNORECASE)
+    if movement := directional_move(command):
+        source, direction = movement
+        return "translate", source, (direction,)
     for relation, pattern in COMMANDS:
         if match := pattern.fullmatch(command):
             source, target = match.groups()
@@ -141,6 +146,8 @@ def offline_choose(context: dict, question: str, options: dict[str, str]) -> str
     relation, source, target = parsed
     if stage == "ground_intent":
         return relation if relation in options else "unsupported"
+    if stage == "ground_direction":
+        return target[0] if relation == "translate" and target[0] in options else "clarify"
 
     scene_objects = context["scene"]["objects"]
     group = _group_description(source)
