@@ -118,8 +118,36 @@
     .object.active { cursor: default; }
     .object-shape { transition: transform .62s cubic-bezier(.2,.7,.2,1); }
     .object.dragging .object-shape { transition: none; }
+    .object-body { transition: transform .48s ease, opacity .42s ease; }
+    .object.is-disposed { pointer-events: none; }
+    .is-disposed .object-body { opacity: 0; }
+    .is-disposed .object-label { opacity: 0; }
     .object.targeted .object-label { fill: #19643a; font-weight: 800; }
     .object.targeted .object-body { filter: drop-shadow(0 0 5px #498b6255); }
+    .waving .object-body { animation: wave .85s ease-in-out; }
+    .mixing .object-body { animation: mix .85s ease-in-out; }
+    @keyframes wave {
+      25% { transform: translate(-18px, -12px) rotate(-15deg); }
+      75% { transform: translate(18px, -12px) rotate(15deg); }
+    }
+    @keyframes mix {
+      25% { transform: rotate(65deg); }
+      75% { transform: rotate(-65deg); }
+    }
+    .gripper { opacity: 0; transition: opacity .25s; }
+    .is-held .gripper { opacity: 1; }
+    .glass-liquid, .surface-liquid { opacity: 0; transition: opacity .35s ease; }
+    .glass-liquid.visible, .surface-liquid.visible { opacity: .83; }
+    .object-contents { opacity: 0; transition: opacity .35s ease .15s; }
+    .object-contents.visible { opacity: 1; }
+    .pour-stream {
+      opacity: 0;
+      transition: opacity .3s ease, stroke-dashoffset .55s ease;
+      stroke-dasharray: 77;
+      stroke-dashoffset: 77;
+      pointer-events: none;
+    }
+    .pour-stream.visible { opacity: .9; stroke-dashoffset: 0; }
     .object-label {
       font: 15px system-ui, sans-serif;
       font-weight: 700;
@@ -168,7 +196,8 @@
       .workspace { min-height: 185px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .object-shape { transition: none; }
+      .waving .object-body, .mixing .object-body { animation: none; }
+      .object-shape, .object-body, .gripper, .glass-liquid, .surface-liquid, .object-contents, .pour-stream { transition: none; }
     }
   </style>
 </head>
@@ -187,14 +216,16 @@
             <span id="frame" class="frame">base · metres</span>
           </div>
           <svg id="workspace" class="workspace" viewBox="0 0 740 450" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="workspace-heading workspace-description">
-            <desc id="workspace-description">Top view of the tabletop. Play the plan to highlight each motion target.</desc>
+            <desc id="workspace-description">Top view of the tabletop. Play the plan to see the objects move in the simulated workspace.</desc>
             <defs>
               <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
                 <circle cx="1" cy="1" r="1" fill="#a0afa0" opacity=".55"/>
               </pattern>
             </defs>
             <rect x="26" y="22" width="688" height="387" rx="13" fill="url(#grid)" stroke="#b9c5b5"/>
+            <path id="route" fill="none" stroke="#698975" stroke-width="1.6" stroke-dasharray="5 6"/>
             <g id="items"></g>
+            <path id="pour-stream" class="pour-stream" fill="none" stroke="#247a98" stroke-width="4" stroke-linecap="round"/>
             <path d="M73 395v-19m0 19H54m16-15 3-4 3 4m-18 12-4 3 4 3" fill="none" stroke="#556b5b" stroke-width="1.4"/>
             <text x="38" y="400" class="workspace-guide">Y</text>
             <text x="69" y="371" class="workspace-guide">X</text>
@@ -223,6 +254,18 @@
                   <option value="moveLeft">Move glass left</option>
                   <option value="moveUp">Move glass up</option>
                   <option value="sequence">Reach, then tilt</option>
+                  <option value="place">Glass onto coaster</option>
+                  <option value="pourBottle">Bottle into glass</option>
+                  <option value="pourCan">Can into glass</option>
+                  <option value="pourBoth">Bottle and can into glass</option>
+                  <option value="drop">Trash into bin</option>
+                  <option value="binGlass">Glass into bin</option>
+                  <option value="binGroup">Glass, bottle, and trash into bin</option>
+                  <option value="binAll">All other items into bin</option>
+                  <option value="pourCoaster">Can onto coaster</option>
+                  <option value="wave">Wave bottle</option>
+                  <option value="mix">Mix glass contents</option>
+                  <option value="mixed">Drop trash, then reach</option>
                   <option value="" hidden>Custom command</option>
                 </select>
               </label>
@@ -269,6 +312,18 @@
         sequence: {command: "Reach toward the glass, then tilt right", actions: [
           ["reach", "right", "glass_1"], ["tilt_right", "right", null],
         ]},
+        wave:{command:"Wave the bottle around", sources:["bottle_1"], gesture:"wave_object"},
+        mix:{command:"Mix the contents of the glass", sources:["glass_1"], gesture:"mix_wrist"},
+        mixed:{command:"Drop the trash into the bin, then reach toward the glass", parts:["drop","reach"]},
+        place:{command:"Move the glass to the coffee coaster", sources:["glass_1"], target:"coaster_1", relation:"on"},
+        pourBottle:{command:"Pour the bottle into the glass", sources:["bottle_1"], target:"glass_1", relation:"poured_into"},
+        pourCan:{command:"Pour the can into the glass", sources:["can_1"], target:"glass_1", relation:"poured_into"},
+        pourBoth:{command:"Pour the bottle and can into the glass", sources:["bottle_1","can_1"], target:"glass_1", relation:"poured_into"},
+        drop:{command:"Drop the trash into the bin", sources:["trash_1"], target:"bin_1", relation:"inside"},
+        binGlass:{command:"Put the glass into the bin", sources:["glass_1"], target:"bin_1", relation:"inside"},
+        binGroup:{command:"Move the glass and bottle and trash into the bin", sources:["glass_1","bottle_1","trash_1"], target:"bin_1", relation:"inside"},
+        binAll:{command:"Put all other items into the trash bin", target:"bin_1", relation:"inside"},
+        pourCoaster:{command:"Pour the can onto the coffee coaster", sources:["can_1"], target:"coaster_1", relation:"poured_onto"}
       };
       const transform = (x, y, z) => [[1,0,0,x],[0,1,0,y],[0,0,1,z],[0,0,0,1]];
       const exampleScene = {frame_id:"base", objects:[
@@ -286,8 +341,12 @@
       const elements = new Map();
       let scene = structuredClone(exampleScene);
       let plan = [];
+      let placed = new Map();
+      let transfers = new Map();
+      let disposed = new Map();
+      let pouring = null;
+      let held = null;
       let completed = 0;
-      const translations = new Map();
       let timer = null;
       let playing = false;
       let busy = false;
@@ -297,11 +356,11 @@
       let drag = null;
 
       function object(id) { return scene.objects.find(item => item.object_id === id); }
-      function position(item) {
-        const offset = translations.get(item.object_id) ?? [0, 0, 0];
-        return offset.map((delta, axis) => item.transform[axis][3] + delta);
+      function point(matrix) {
+        const x = matrix[0][3], y = matrix[1][3];
+        return [82 + (.44 - y) / .88 * 584, 68 + (.8 - x) / .7 * 298];
       }
-      function point([x, y]) { return [82 + (.44 - y) / .88 * 584, 68 + (.8 - x) / .7 * 298]; }
+      function position(id) { return placed.get(id) || object(id)?.transform; }
       function kind(item) {
         const tag = item.tag.toLowerCase();
         if (/bin|trash_can|wastebasket/.test(tag)) return "bin";
@@ -312,6 +371,7 @@
         return "glass";
       }
       function label(item) { return item.display_label || item.tag.replaceAll("_", " "); }
+      function pourPreposition(step) { return step.relation === "poured_onto" ? "onto" : "into"; }
       function getAction(step) {
         if (step.action === "move_relative") {
           const directions = [["forward", "back"], ["left", "right"], ["up", "down"]];
@@ -320,12 +380,34 @@
           ]);
           return "Move " + offsets.join(", ");
         }
-        return {reach: "Reach right", reach_left: "Reach left", tilt_right: "Tilt right",
-          tilt_left: "Tilt left", press_right: "Press right"}[step.action] || step.action;
+        const target = object(step.target_id);
+        if (step.action === "move_to") {
+          if (step.purpose === "return") return "Return to starting position";
+          if (target && ["pour", "drop"].includes(step.purpose)) return "Move over " + label(target);
+          return "Move to location";
+        }
+        if (step.action === "release") {
+          if (step.purpose === "drop" && target) return "Release into " + label(target);
+          if (step.purpose === "return") return "Set down";
+          return "Release";
+        }
+        return {reach:"Reach right", reach_left:"Reach left", tilt_right:"Tilt right", tilt_left:"Tilt left",
+          press_right:"Press right", wave_object:"Wave object", mix_wrist:"Mix with wrist",
+          pick_up:"Pick up", tilt_wrist:"Tilt and pour",
+          return_upright:"Return upright"}[step.action] || step.action.replaceAll("_", " ");
       }
       function setStatus(text, failure = false) {
         el("status").textContent = text;
         el("status").classList.toggle("failure", failure);
+      }
+      function setRoute() {
+        const routes = plan.filter(step => step.action === "move_to" && step.purpose !== "return")
+          .flatMap(step => {
+            const from = object(step.object_id)?.transform;
+            const to = step.target_transform || object(step.target_id)?.transform;
+            return from && to ? ["M " + point(from).join(" ") + " L " + point(to).join(" ")] : [];
+          });
+        el("route").setAttribute("d", routes.join(" "));
       }
       function makeSvg(tag, attrs) {
         const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -380,11 +462,20 @@
             makeSvg("path", {d:"M-11 -9 Q0 -18 11 -9",fill:"none",stroke:"#edf9f7","stroke-width":3,"stroke-linecap":"round"})
           );
         }
+        const liquid = makeSvg("circle", {class:"glass-liquid",r:16,fill:"#277b98"});
+        const spill = makeSvg("path", {class:"surface-liquid",d:"M-16-3Q-15-10-5-10Q3-14 13-8Q21-5 18 4Q17 11 6 10Q-4 15-13 8Q-20 4-16-3Z",
+          fill:"#277b98"});
+        const contentsMark = makeSvg("rect", {class:"object-contents",x:-11,y:-8,width:22,height:16,rx:5,
+          fill:"#e2cfa5",stroke:"#847956","stroke-width":1.4});
+        body.append(liquid, spill, contentsMark, makeSvg("path", {
+          class:"gripper",d:"M-24 -29h-11v58h11m48-58h11v58H24",
+          fill:"none",stroke:"#25533a","stroke-width":3,"stroke-linecap":"round","stroke-linejoin":"round"
+        }));
         shape.append(body, name);
         group.append(shape);
         items.append(group);
         group.addEventListener("pointerdown", event => beginDrag(event, item.object_id));
-        elements.set(item.object_id, {group, shape});
+        elements.set(item.object_id, {group, shape, body, name, liquid, spill, contentsMark, objectKind});
       }
       function drawScene() {
         el("frame").textContent = scene.frame_id + " · metres";
@@ -395,15 +486,64 @@
         for (const item of [...scene.objects].sort((a,b) => background(b) - background(a))) addObject(item);
         drawPositions();
       }
+      function contentsOf(targetId) {
+        return [...disposed.entries()].filter(([, target]) => target === targetId)
+          .map(([itemId]) => label(object(itemId)));
+      }
       function drawPositions() {
-        const target = plan[completed - 1]?.object_id;
-        for (const [id, {group, shape}] of elements) {
-          const [x, y] = point(position(object(id)));
-          const selected = id === target;
+        const stream = el("pour-stream");
+        const last = plan[completed - 1];
+        let streamPath = "";
+        for (const [id, {group, shape, body, name, liquid, spill, contentsMark, objectKind}] of elements) {
+          const matrix = position(id);
+          let [x, y] = point(matrix);
+          const isHeld = id === held;
+          const lifted = isHeld ? 8 : 0;
+          const received = [...transfers.values()].filter(transfer => transfer.target_id === id);
+          const pouredIn = received.filter(transfer => pourPreposition(transfer) === "into").length;
+          const pouredOn = received.length > pouredIn;
+          const isDisposed = disposed.has(id);
+          let angle = 0;
+          if (pouring?.object_id === id && position(pouring.target_id)) {
+            const [targetX, targetY] = point(position(pouring.target_id));
+            const side = point(object(id).transform)[0] <= targetX ? -1 : 1;
+            if (Math.hypot(x - targetX, y - targetY) < 56) x = targetX + side * 56;
+            const distanceX = targetX - x;
+            const distanceY = targetY - y + lifted;
+            angle = Math.atan2(distanceX, -distanceY);
+            const outletX = x + 29 * Math.sin(angle);
+            const outletY = y - lifted - 29 * Math.cos(angle);
+            const midX = (outletX + targetX) / 2;
+            const midY = Math.min(outletY, targetY) - 12;
+            streamPath = `M ${outletX} ${outletY} Q ${midX} ${midY} ${targetX} ${targetY}`;
+          }
+          const targeted = last?.object_id === id;
+          group.classList.toggle("targeted", targeted);
+          group.classList.toggle("waving", targeted && last.action === "wave_object");
+          group.classList.toggle("mixing", targeted && last.action === "mix_wrist");
+          group.classList.toggle("is-held", isHeld);
+          group.classList.toggle("is-disposed", isDisposed);
+          if (isDisposed) group.setAttribute("aria-hidden", "true");
+          else group.removeAttribute("aria-hidden");
           group.classList.toggle("active", playing || completed !== 0);
-          group.classList.toggle("targeted", selected);
-          shape.style.transform = `translate(${x}px, ${y}px)`;
+          shape.style.transform = `translate(${x}px, ${y - lifted}px)${isHeld ? " scale(1.13)" : ""}`;
+          body.style.transform = isDisposed ? "scale(.45)" : `rotate(${angle}rad)`;
+          const contents = contentsOf(id);
+          liquid.classList.toggle("visible", pouredIn > 0);
+          liquid.setAttribute("r", pouredIn === 1 ? "12" : "16");
+          spill.classList.toggle("visible", pouredOn);
+          contentsMark.classList.toggle("visible", contents.length > 0);
+          const contentsLabel = contents.length > 1 ? contents.length + " objects" : contents[0];
+          name.textContent = label(object(id)) + (contentsLabel ? " · " + contentsLabel + " inside" : "");
+          const underlying = [...placed.entries()].some(([otherId, pose]) =>
+            otherId !== id && !disposed.has(otherId)
+              && Math.hypot(point(pose)[0] - x, point(pose)[1] - y) < 30
+          );
+          name.setAttribute("y", underlying && objectKind === "coaster" ? -39 : 51);
         }
+        if (streamPath) stream.setAttribute("d", streamPath);
+        stream.classList.toggle("visible", Boolean(streamPath));
+        setRoute();
       }
       function drawPlan() {
         const rows = plan.map((action, index) => {
@@ -419,7 +559,8 @@
           verb.textContent = getAction(action);
           const ids = document.createElement("div");
           ids.className = "object-id";
-          ids.textContent = action.object_id ?? "Free space";
+          const destination = action.target_id === action.object_id ? null : action.target_id;
+          ids.textContent = [action.object_id, destination].filter(Boolean).join(" → ") || "Free space";
           text.append(verb, ids);
           row.append(number, text);
           return row;
@@ -442,31 +583,73 @@
         el("preset").disabled = busy;
         el("command").disabled = busy;
         const last = plan[completed - 1];
-        let placement = "Drag objects to test a different arrangement.";
-        if (last) {
+        if (last?.action === "move_relative") {
+          const xyz = position(last.object_id).slice(0, 3).map(row => row[3].toFixed(3)).join(", ");
+          el("placement").textContent = getAction(last) + " · " + label(object(last.object_id)) + ` · XYZ (${xyz}) m`;
+        } else if (pouring) {
+          el("placement").textContent = "Pouring " + label(object(pouring.object_id)) + " "
+            + pourPreposition(pouring) + " " + label(object(pouring.target_id));
+        } else if (held && ["wave_object", "mix_wrist"].includes(last?.action)) {
+          el("placement").textContent = getAction(last) + " · " + label(object(held));
+        } else if (held) {
+          el("placement").textContent = "Gripper holding " + held;
+        } else if (completed === plan.length && last?.purpose === "drop") {
+          const contents = contentsOf(last.target_id);
+          const description = contents.length > 1 ? contents.length + " objects" : contents[0];
+          el("placement").textContent = "Gripper empty · " + description + " inside "
+            + label(object(last.target_id)) + (contents.length > 1 ? " (" + contents.join(", ") + ")" : "");
+        } else if (completed === plan.length && last?.action === "release" && plan[completed - 3]?.action === "return_upright") {
+          const transfer = [...transfers.values()].at(-1);
+          const target = label(object(transfer.target_id));
+          const source = transfers.size === 1 ? label(object(transfer.object_id)) : transfers.size + " sources";
+          el("placement").textContent = "Gripper empty · " + source + " poured " + pourPreposition(transfer) + " " + target;
+        } else if (completed && completed === plan.length && last?.action === "release") {
+          const xyz = position(last.object_id).slice(0, 3).map(row => row[3].toFixed(3));
+          el("placement").textContent = "Gripper empty · " + last.object_id + " at " + xyz.join(", ") + " m";
+        } else if (last) {
           const target = object(last.object_id);
-          placement = getAction(last) + " · " + (target ? label(target) : "Free space");
-          if (last.action === "move_relative") {
-            const xyz = position(target).map(value => value.toFixed(3)).join(", ");
-            placement += ` · XYZ (${xyz}) m`;
-          }
+          el("placement").textContent = getAction(last) + " · " + (target ? label(target) : "Free space");
+        } else {
+          el("placement").textContent = "Drag objects to test a different arrangement.";
         }
-        el("placement").textContent = placement;
       }
       function stop() { clearTimeout(timer); playing = false; }
       function reset() {
         stop();
         completed = 0;
-        translations.clear();
+        placed = new Map();
+        transfers = new Map();
+        disposed = new Map();
+        pouring = null;
+        held = null;
         drawPositions();
         drawPlan();
       }
       function advance() {
-        if (completed >= plan.length) return;
-        const step = plan[completed];
-        if (step.action === "move_relative") {
-          const previous = translations.get(step.object_id) ?? [0, 0, 0];
-          translations.set(step.object_id, step.offset_m.map((delta, axis) => previous[axis] + delta));
+        const action = plan[completed];
+        if (!action) return;
+        if (action.action === "pick_up") {
+          held = action.object_id;
+          disposed.delete(held);
+        }
+        if (action.action === "move_relative") {
+          const pose = structuredClone(position(action.object_id));
+          action.offset_m.forEach((delta, axis) => { pose[axis][3] += delta; });
+          placed.set(action.object_id, pose);
+          disposed.delete(action.object_id);
+        }
+        if (action.target_transform || action.action === "move_to") {
+          const destination = action.target_transform || position(action.target_id);
+          if (destination) placed.set(action.object_id, destination);
+        }
+        if (action.action === "tilt_wrist") {
+          pouring = action;
+          transfers.set(action.object_id, action);
+        } else if (action.action === "return_upright") {
+          pouring = null;
+        } else if (action.action === "release") {
+          if (action.purpose === "drop") disposed.set(action.object_id, action.target_id);
+          held = null;
         }
         completed += 1;
         if (completed === plan.length) stop();
@@ -518,16 +701,65 @@
         const normalized = command.trim().toLowerCase().replace(/[.!?]$/, "");
         return Object.keys(examples).find(key => examples[key].command.toLowerCase() === normalized) || "";
       }
+      function offsetPose(item, offset) {
+        const [x, y, z] = item.transform.slice(0, 3).map((row, i) => row[3] + offset[i]);
+        return transform(x, y, z);
+      }
       function bundledPlan(command) {
-        const example = examples[exampleKey(command)];
-        if (!example) {
+        const key = exampleKey(command);
+        if (!key) {
           return {status:"unsupported", actions:[],
             message:"Select a bundled example, or start the demo server to try custom commands."};
         }
-        const actions = example.actions.map(([action, arm, object_id, offset_m]) => {
-          const step = {action, arm, object_id};
-          if (offset_m) step.offset_m = offset_m;
-          return step;
+        const example = examples[key];
+        if (example.parts) {
+          const actions = example.parts.flatMap(part => bundledPlan(examples[part].command).actions);
+          return {status:"success", actions};
+        }
+        if (example.actions) {
+          const actions = example.actions.map(([action, arm, object_id, offset_m]) => {
+            const step = {action, arm, object_id};
+            if (offset_m) step.offset_m = offset_m;
+            return step;
+          });
+          return {status:"success", actions};
+        }
+        const {target, relation, gesture} = example;
+        const sources = examples[key].sources ?? scene.objects
+          .filter(item => item.object_id !== target)
+          .map(item => item.object_id);
+        const destination = object(target);
+        const actions = sources.flatMap(object_id => {
+          const pick = {action:"pick_up", object_id};
+          if (gesture) return [
+            pick, {action:gesture, object_id},
+            {action:"move_to", object_id, purpose:"return", target_transform:object(object_id).transform},
+            {action:"release", object_id, purpose:"return"},
+          ];
+          const move = {action:"move_to", object_id, target_id:target};
+          const release = {action:"release", object_id, target_id:target};
+          if (relation === "on") return [
+            pick, {...move, target_transform:offsetPose(destination,destination.placement_offset_m)}, release
+          ];
+          if (relation === "inside") return [
+            pick, {...move, purpose:"drop", target_transform:offsetPose(destination,[0,0,.12])},
+            {...release, purpose:"drop", target_transform:offsetPose(destination,[0,0,0])}
+          ];
+          const upright = offsetPose(destination,[0,.055,.16]);
+          const tilted = structuredClone(upright);
+          const angle_rad = 2;
+          tilted[1][1] = Math.cos(angle_rad);
+          tilted[1][2] = -Math.sin(angle_rad);
+          tilted[2][1] = Math.sin(angle_rad);
+          tilted[2][2] = Math.cos(angle_rad);
+          return [
+            pick, {...move, purpose:"pour", relation, target_transform:upright},
+            {action:"tilt_wrist", object_id, target_id:target, relation, angle_rad, axis_object:[1,0,0],
+              target_transform:tilted},
+            {action:"return_upright", object_id, target_id:target, target_transform:upright},
+            {...move, purpose:"return", target_id:object_id, target_transform:object(object_id).transform},
+            {...release, purpose:"return", target_id:object_id}
+          ];
         });
         return {status:"success", actions};
       }

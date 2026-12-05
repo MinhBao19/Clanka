@@ -80,11 +80,13 @@ def test_openai_cli_and_demo_use_the_same_planner(monkeypatch, capsys, tmp_path)
         return choice_response(offline_choose(**decision))
 
     monkeypatch.setattr(openai, "build_opener", lambda *handlers: SimpleNamespace(open=open_request))
-    command = "Move the glass slightly left, then reach toward the bottle and can, then tilt left."
+    command = "Move the glass slightly left, then reach toward the bottle and can, then tilt left, then wave the glass."
     assert cli.main(["plan", "--scene", str(demo), "--command", command, "--mode", "openai"]) == 0
     planned = json.loads(capsys.readouterr().out)
     assert planned["mode"] == "openai" and planned["status"] == "success"
-    assert [step["action"] for step in planned["actions"]] == ["move_relative", "reach", "reach", "tilt_left"]
+    assert [step["action"] for step in planned["actions"]] == [
+        "move_relative", "reach", "reach", "tilt_left", "pick_up", "wave_object", "move_to", "release",
+    ]
     assert planned["actions"][0]["offset_m"] == [0, 0.05, 0]
 
     with cli.ThreadingHTTPServer(("127.0.0.1", 0), cli.DemoHandler) as server:

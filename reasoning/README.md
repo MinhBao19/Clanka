@@ -40,6 +40,9 @@ python3 -m reasoning plan --mode offline --command "Reach toward the glass, then
 python3 -m reasoning plan --mode offline --command "Move the glass 2 cm left."
 python3 -m reasoning plan --mode jev --command "Reach left toward the bottle."
 python3 -m reasoning plan --mode openai --command "Press right on the coffee coaster."
+python3 -m reasoning plan --mode offline --command "Put all other items into the trash bin."
+python3 -m reasoning plan --mode offline --command "Pour the can onto the coffee coaster."
+python3 -m reasoning plan --mode offline --command "Wave the bottle around, then mix the contents of the glass."
 ```
 
 ## Scene and output
@@ -49,14 +52,27 @@ unique `object_id`, a `tag`, and a row-major 4×4 `transform` from the object's
 local frame to the scene frame. The optional `size_m` contains full XYZ
 extents in metres.
 
-All decision backends can select five captured primitives and the composed
-`move_relative` action. Each instruction has an `action` ID, an `arm` and
-an `object_id`. Captured primitives can use a null object ID for a
-free-space motion. Targets can be
-named individually, selected as a group, or excluded. Join successive
-motions with `then`. Scene tags help resolve names and any object can be a
-target. The planner returns a status when the request is ambiguous or
-requires a motion outside the catalog.
+All decision backends support the five captured arm motions, directional
+movement and tabletop manipulation. Each instruction names its `action`
+and `object_id`. Captured and directional actions specify the `arm`.
+Captured primitives can use a null object ID for a free-space motion.
+Name individual targets or groups, including exclusions. Join successive
+motions with `then`. Scene tags help resolve names, and any distinct objects
+can be a source and destination.
+
+| Request | Instructions |
+| --- | --- |
+| Move the glass to the coaster | Pick up the glass, move to the coaster and release. |
+| Drop the trash into the bin | Pick up the trash, move over the bin and release it inside. |
+| Pour the bottle and can into the glass | For each source, pick up, move over the glass, tilt, return upright, move back and release. |
+| Wave the bottle around | Pick up, wave, return to the start and release. |
+| Mix the contents of the glass | Pick up, rotate the wrist back and forth, return to the start and release. |
+
+For placement, pouring and dropping, the plan includes `target_id` and 4×4
+target transforms where applicable. Destinations can define
+`placement_offset_m`, `pour_offset_m`, `drop_offset_m` and `inside_offset_m`
+in their local frames. The tabletop preview shows the gripper, liquid
+transfer and bin contents as it plays these instructions.
 
 For example, “Move the glass 2 cm left” produces the following action for
 the default scene.

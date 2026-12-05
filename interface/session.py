@@ -12,6 +12,7 @@ from threading import Event, Lock, Thread
 from time import monotonic
 
 from motion.kinematics import BaxterKinematics, MotionIKError
+from motion.keyframes import manipulation_profiles
 from motion.passive import PRIMITIVES
 from motion.rerun_export import ControllerRecording
 from motion.tabletop import TOP_Z, X_LIMITS, Y_LIMITS, place_on_table, shuffled_poses
@@ -219,8 +220,11 @@ class ControllerSession:
             "scene": scene,
             "tabletop": {"frame_id": "base", "height_m": TOP_Z, "x_limits_m": X_LIMITS, "y_limits_m": Y_LIMITS},
             "models": _models(),
-            "primitives": [{"id": name, "arm": arm, "description": description}
-                           for name, (arm, description) in PRIMITIVES.items()],
+            "primitives": [
+                *({"id": name, "arm": arm, "description": description}
+                  for name, (arm, description) in PRIMITIVES.items()),
+                *({"id": name, "arms": ["left", "right"]} for name in manipulation_profiles()["actions"]),
+            ],
             "composed_actions": [{"id": "move_relative", "arms": ["left", "right"],
                                   "description": "Move a simulated object by a scene-frame offset in metres."}],
             "rerun": {

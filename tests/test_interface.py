@@ -151,7 +151,10 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     models = {model["id"]: model["available"] for model in initial["models"]}
     assert set(models) == {"offline", "jev", "openai"}
     assert models["offline"] is True
-    assert {p["id"] for p in initial["primitives"]} == {"reach", "reach_left", "tilt_right", "tilt_left", "press_right"}
+    assert {p["id"] for p in initial["primitives"]} == {
+        "reach", "reach_left", "tilt_right", "tilt_left", "press_right",
+        "pick_up", "move_to", "tilt_wrist", "return_upright", "release", "wave_object", "mix_wrist",
+    }
     assert initial["rerun"]["live"] is False
     assert initial["rerun"]["recording_id"] == 1
     initial_recording = initial["rerun"]["recordings"][0]

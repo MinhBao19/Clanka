@@ -1,7 +1,7 @@
 """Plan and replay bounded tabletop actions selected by a decision model."""
 
 from collections.abc import Callable
-from math import isclose, isfinite
+from math import cos, isclose, isfinite, sin
 import re
 
 from motion.passive import PRIMITIVES
@@ -9,10 +9,20 @@ from .directions import DIRECTIONS, directional_move, distance_m, requested_arm
 
 Choose = Callable[[dict, str, dict[str, str]], str]
 
-INTENTS = {name: description for name, (_, description) in PRIMITIVES.items()}
-INTENTS["move_relative"] = "Move a scene object by a distance in a direction from its current pose."
-INTENTS["unsupported"] = "The request requires an action outside the available motions."
-SUPPORTED = "Available actions are reach, reach_left, tilt_right, tilt_left, press_right, and move_relative."
+INTENTS = {
+    "on": "Place one or more named objects on a common target.",
+    "inside": "Put or drop one or more named objects inside a common target.",
+    "poured_into": "Pour liquid from one or more named sources into a common target.",
+    "poured_onto": "Pour liquid from one or more named sources onto a common target.",
+    "wave": "Lift and wave each named object in the air, then return it to its starting pose.",
+    "mix": "Pick up each named object and oscillate the wrist to mix its contents, then return it.",
+    **{name: description for name, (_, description) in PRIMITIVES.items()},
+    "move_relative": "Move each named object from its current position in the requested direction.",
+    "unsupported": "The command requests an action outside the other options.",
+}
+POUR_RELATIONS = {"poured_into", "poured_onto"}
+GESTURES = {"wave": "wave_object", "mix": "mix_wrist"}
+SUPPORTED = "Available motions include placement, drop, pour, wave, mix, relative move, reach, tilt, and press."
 CLAUSE_BREAK = re.compile(r"\s*(?:;|,?\s+(?:and\s+)?then\s+)\s*", re.IGNORECASE)
 RELATION_FIELDS = {
     "on": "on_target_id",
@@ -21,6 +31,7 @@ RELATION_FIELDS = {
     "poured_onto": "poured_onto_target_id",
 }
 CHOICE_LIMIT = 255
+POUR_ANGLE_RAD = 2.0
 
 
 class DecisionError(RuntimeError):
@@ -203,20 +214,30 @@ def _select_group(choose: Choose, context: dict, candidates: list[str]) -> list[
     return sources
 
 
-def _ground_actions(scene, command, choose):
+def _ground_goal(scene, command, choose):
     context = {"command": command, "scene": scene}
-    primitive = _ask(
+    intent = _ask(
         choose, {**context, "stage": "ground_intent"},
-        "Which robot action is requested? The arm is part of each captured primitive. "
+        "Which task does this clause request? Distinguish placement and dropping from pouring into or onto. "
+        "The arm is part of each captured primitive. "
         "A reach points the tool toward a location, and a tilt rotates the wrist. "
         "Use move_relative to translate objects in a direction from their current positions. "
-        "Return unsupported if the request requires a different motion or multiple motions.",
+        "Select the requested task regardless of object tags and source count.",
         INTENTS,
     )
-    if primitive == "unsupported":
+    if intent == "unsupported":
         return _result("unsupported", SUPPORTED)
-    context["primitive"] = primitive
-    if primitive == "move_relative":
+    context["relation"] = intent
+    goal = {"relation": intent}
+    destination = None
+    if intent in RELATION_FIELDS:
+        destination = _select_object(
+            choose, context, "ground_target", "Which object is the common destination?", set(),
+        )
+        if destination is None:
+            return _result("clarification_required", "Specify a unique destination in the scene.")
+        context["target_id"] = goal["target_id"] = destination
+    if intent == "move_relative":
         distance = distance_m(command)
         if distance is None:
             return _result("clarification_required", "Specify one positive distance with units, such as 2 cm.")
@@ -229,13 +250,18 @@ def _ground_actions(scene, command, choose):
         )
         if direction == "clarify":
             return _result("clarification_required", "Specify a single direction for the move.")
-        offset = [distance * value for value in DIRECTIONS[direction]]
-    ids = [obj["object_id"] for obj in scene["objects"]]
+        goal.update(direction=direction, offset_m=[distance * value for value in DIRECTIONS[direction]])
+        if arm := requested_arm(command):
+            goal["arm"] = arm
+    ids = [obj["object_id"] for obj in scene["objects"] if obj["object_id"] != destination]
+    if not ids and intent not in PRIMITIVES:
+        return _result("clarification_required", "Specify a source object distinct from the destination.")
     counts = {f"count_{count}": count for count in range(1, len(ids) + 1)}
     options = {
-        "none": "Run the motion without a named object.",
         "clarify": "The target description is unclear or the target is absent from the scene.",
     }
+    if intent in PRIMITIVES:
+        options["none"] = "Run the motion without a named object."
     if ids:
         options.update({
             "all": "Every object in the scene without filtering.",
@@ -244,15 +270,13 @@ def _ground_actions(scene, command, choose):
         })
     selection = _ask(
         choose, {**context, "stage": "ground_source_count"},
-        "Does the command name scene objects to use as motion targets? Do not count an arm or wrist "
-        "as a target object. Choose none for a free-space motion, all for everything, and group for "
-        "a filter or exclusions. Otherwise count the named target objects.",
+        "Which objects does this clause act on? Exclude the destination, arm, and wrist when counting. "
+        "Choose all for everything else and group for a filter or exclusion. Preserve named source order. "
+        "Choose none for a free-space motion if offered.",
         options,
     )
-    if primitive == "move_relative" and selection == "none":
-        return _result("clarification_required", "Specify which scene object to move.")
     if selection == "clarify":
-        return _result("clarification_required", "Specify a target in the scene or request a free-space motion.")
+        return _result("clarification_required", "Specify which scene objects the action should use.")
     if selection == "none":
         targets = [None]
     elif selection == "all":
@@ -263,27 +287,180 @@ def _ground_actions(scene, command, choose):
             return _result("clarification_required", "No unambiguous objects match the target group.")
     else:
         targets = []
-        for index in range(counts[selection]):
+        count = context["source_count"] = counts[selection]
+        for index in range(count):
             target = _select_object(
                 choose, {**context, "source_index": index, "selected_source_ids": targets.copy()},
                 "ground_source",
-                f"Which object is target {index + 1} of {counts[selection]}? Preserve their named order.",
-                set(targets),
+                f"Which object is source {index + 1} of {count}? Preserve their named order.",
+                {destination, *targets},
             )
             if target is None:
                 return _result("clarification_required", "Specify distinct, uniquely named targets in the scene.")
             targets.append(target)
-    if primitive == "move_relative":
-        by_id = {item["object_id"]: item for item in scene["objects"]}
-        arm = requested_arm(command)
-        actions = []
-        for target in targets:
-            obj = by_id[target]
-            arm_side = arm or _nearest_arm(scene, obj)
-            actions.append({"action": primitive, "arm": arm_side, "object_id": target, "offset_m": offset.copy()})
-        return {"actions": actions}
-    arm = PRIMITIVES[primitive][0]
-    return {"actions": [{"action": primitive, "arm": arm, "object_id": target} for target in targets]}
+    if selection in ("all", "group") or len(targets) != 1:
+        goal["object_ids"] = targets
+    else:
+        goal["object_id"] = targets[0]
+    return {"goal": goal}
+
+
+def _offset_transform(target: dict, offset_name: str) -> list[list[float]]:
+    transform = [row.copy() for row in target["transform"]]
+    offset = target[offset_name]
+    for row in transform[:3]:
+        row[3] += sum(coefficient * distance for coefficient, distance in zip(row[:3], offset))
+    return transform
+
+
+def _goal_object_ids(goal: dict) -> list[str]:
+    return goal["object_ids"] if "object_ids" in goal else [goal["object_id"]]
+
+
+def _gesture_plan(scene: dict, goal: dict, max_steps: int | None) -> dict:
+    source_ids = _goal_object_ids(goal)
+    if max_steps is not None and max_steps < 4 * len(source_ids):
+        return _result("no_plan", f"The goal was not reached within {max_steps} steps.", goal)
+    objects = {obj["object_id"]: obj for obj in scene["objects"]}
+    gesture = GESTURES[goal["relation"]]
+    steps = []
+    for object_id in source_ids:
+        origin = objects[object_id]["transform"]
+        steps.extend([
+            {"action": "pick_up", "object_id": object_id},
+            {"action": gesture, "object_id": object_id},
+            {"action": "move_to", "purpose": "return", "object_id": object_id, "target_transform": origin},
+            {"action": "release", "purpose": "return", "object_id": object_id},
+        ])
+    scene["held_object_id"] = None
+    return _result("success", "The goal is satisfied in the simulated scene.", goal, steps, scene)
+
+
+def _goal_met(goal: dict, objects: dict, held: str | None) -> bool:
+    relation_field = RELATION_FIELDS[goal["relation"]]
+    return held is None and all(
+        objects[object_id][relation_field] == goal["target_id"] for object_id in _goal_object_ids(goal)
+    )
+
+
+def _tilted_transform(upright: list[list[float]]) -> list[list[float]]:
+    sine, cosine = sin(POUR_ANGLE_RAD), cos(POUR_ANGLE_RAD)
+    return [
+        [x, cosine * y + sine * z, -sine * y + cosine * z, position]
+        for x, y, z, position in upright[:3]
+    ] + [upright[3].copy()]
+
+
+def _task_actions(goal: dict, objects: dict, held: str | None, phase: str, origins: dict) -> list[dict]:
+    target_id = goal["target_id"]
+    target = objects[target_id]
+    relation = goal["relation"]
+    pouring = relation in POUR_RELATIONS
+    if held is None:
+        # Relocating an ancestor onto or inside one of its descendants would
+        # create a cycle. Liquid transfers do not change these relationships.
+        excluded = set() if pouring else _ancestors(target_id, objects)
+        return [
+            {"action": "pick_up", "object_id": object_id}
+            for object_id in _goal_object_ids(goal)
+            if object_id not in excluded
+            and objects[object_id][RELATION_FIELDS[relation]] != target_id
+            and (not pouring or not (objects[object_id]["poured_into_target_id"]
+                                    or objects[object_id]["poured_onto_target_id"]))
+        ]
+    if not pouring:
+        if phase == "picked":
+            if relation == "inside":
+                return [{"action": "move_to", "purpose": "drop", "object_id": held, "target_id": target_id,
+                         "target_transform": _offset_transform(target, "drop_offset_m")}]
+            return [{"action": "move_to", "object_id": held, "target_id": target_id,
+                     "target_transform": _offset_transform(target, "placement_offset_m")}]
+        if relation == "inside":
+            return [{"action": "release", "purpose": "drop", "object_id": held, "target_id": target_id,
+                     "target_transform": _offset_transform(target, "inside_offset_m")}]
+        return [{"action": "release", "object_id": held, "target_id": target_id}]
+
+    stage = _offset_transform(target, "pour_offset_m")
+    if phase == "picked":
+        return [{"action": "move_to", "purpose": "pour", "object_id": held, "target_id": target_id,
+                 "target_transform": stage, "relation": relation}]
+    if phase == "pour":
+        return [{"action": "tilt_wrist", "object_id": held, "target_id": target_id,
+                 "angle_rad": POUR_ANGLE_RAD, "axis_object": [1, 0, 0],
+                 "target_transform": _tilted_transform(stage), "relation": relation}]
+    if phase == "tilted":
+        return [{"action": "return_upright", "object_id": held, "target_id": target_id,
+                 "target_transform": stage}]
+    if phase == "upright":
+        return [{"action": "move_to", "purpose": "return", "object_id": held, "target_id": held,
+                 "target_transform": origins[held]["transform"]}]
+    return [{"action": "release", "purpose": "return", "object_id": held, "target_id": held}]
+
+
+def _relation_plan(scene: dict, goal: dict, max_steps: int | None) -> dict:
+    if max_steps is None:
+        steps_per_source = 6 if goal["relation"] in POUR_RELATIONS else 3
+        max_steps = steps_per_source * len(_goal_object_ids(goal))
+    objects = {obj["object_id"]: obj for obj in scene["objects"]}
+    origins = {object_id: obj.copy() for object_id, obj in objects.items()}
+    held = staged = None
+    phase = ""
+    visited = set()
+    instructions = []
+
+    for step in range(max_steps + 1):
+        if _goal_met(goal, objects, held):
+            scene["held_object_id"] = None
+            return _result("success", "The goal is satisfied in the simulated scene.",
+                           goal, instructions, scene)
+        if step == max_steps:
+            break
+
+        state = (held, staged, phase, tuple(
+            tuple(obj[field] for field in RELATION_FIELDS.values())
+            for obj in objects.values()
+        ))
+        if state in visited:
+            return _result("no_plan", "The simulated state repeated before reaching the goal.", goal)
+        visited.add(state)
+        available = _task_actions(goal, objects, held, phase, origins)
+        if not available:
+            return _result("no_plan", "The current state has no available action.", goal)
+
+        action = available[0]
+        instructions.append(action)
+        obj = objects[action["object_id"]]
+        action_type = action["action"]
+        purpose = action.get("purpose")
+        if action_type == "pick_up":
+            held = obj["object_id"]
+            obj["on_target_id"] = None
+            obj["inside_target_id"] = None
+            phase = "picked"
+        elif action_type == "move_to":
+            staged = action["target_id"]
+            obj["transform"] = action["target_transform"]
+            phase = purpose or "place"
+        elif action_type == "tilt_wrist":
+            obj["transform"] = action["target_transform"]
+            obj[RELATION_FIELDS[action["relation"]]] = action["target_id"]
+            phase = "tilted"
+        elif action_type == "return_upright":
+            obj["transform"] = action["target_transform"]
+            phase = "upright"
+        else:
+            if purpose == "drop":
+                obj["inside_target_id"] = action["target_id"]
+                obj["transform"] = action["target_transform"]
+            elif purpose == "return":
+                obj["on_target_id"] = origins[held]["on_target_id"]
+                obj["inside_target_id"] = origins[held]["inside_target_id"]
+            else:
+                obj["on_target_id"] = staged
+            held = staged = None
+            phase = ""
+
+    return _result("no_plan", f"The goal was not reached within {max_steps} steps.", goal)
 
 
 def _nearest_arm(scene, obj):
@@ -293,20 +470,39 @@ def _nearest_arm(scene, obj):
     return "left" if y > 0 else "right"
 
 
-def _apply_moves(scene, actions):
+def _plan_clause(scene, goal, max_steps):
+    kind = goal["relation"]
+    if kind in GESTURES:
+        return _gesture_plan(scene, goal, max_steps)
+    if kind in RELATION_FIELDS:
+        return _relation_plan(scene, goal, max_steps)
+    sources = _goal_object_ids(goal)
+    if max_steps is not None and len(sources) > max_steps:
+        return _result("no_plan", "The command exceeds the available action steps.", goal)
+    if kind in PRIMITIVES:
+        actions = [{"action": kind, "arm": PRIMITIVES[kind][0], "object_id": obj} for obj in sources]
+        return _result("success", "Motion plan ready.", goal, actions, scene)
+
     by_id = {obj["object_id"]: obj for obj in scene["objects"]}
-    for action in actions:
-        if action["action"] != "move_relative":
-            continue
-        object_id = action["object_id"]
+    actions = []
+    for object_id in sources:
         obj = by_id[object_id]
-        for row, offset in zip(obj["transform"], action["offset_m"]):
-            row[3] += offset
-        # Moving a support leaves its former dependants at their own poses.
-        for other in by_id.values():
-            for field in ("inside_target_id", "on_target_id"):
-                if other is obj or other[field] == object_id:
-                    other[field] = None
+        arm = goal.get("arm") or _nearest_arm(scene, obj)
+        offset = goal["offset_m"]
+        actions.append({"action": "move_relative", "arm": arm, "object_id": object_id, "offset_m": offset.copy()})
+        # A previous action can still refer to the object's old transform as a keyframe.
+        transform = [row.copy() for row in obj["transform"]]
+        for row, distance in zip(transform, offset):
+            row[3] += distance
+            if not isfinite(row[3]):
+                return _result("no_plan", "The requested move produces a non-finite position.", goal)
+        obj["transform"] = transform
+    moved = set(sources)
+    for obj in by_id.values():
+        for field in ("inside_target_id", "on_target_id"):
+            if obj["object_id"] in moved or obj[field] in moved:
+                obj[field] = None
+    return _result("success", "Motion plan ready.", goal, actions, scene)
 
 
 def plan(scene: dict, command: str, choose: Choose, *, max_steps: int | None = None) -> dict:
@@ -316,14 +512,19 @@ def plan(scene: dict, command: str, choose: Choose, *, max_steps: int | None = N
     if max_steps is not None and (type(max_steps) is not int or max_steps < 1):
         raise ValueError("max_steps must be a positive integer")
     scene = validate_scene(scene)
-    actions = []
+    actions, goals = [], []
     for clause in CLAUSE_BREAK.split(command.strip()):
-        grounded = _ground_actions(scene, clause, choose)
+        grounded = _ground_goal(scene, clause, choose)
         if "status" in grounded:
             return grounded
-        actions.extend(grounded["actions"])
-        if max_steps is not None and len(actions) > max_steps:
-            return _result("no_plan", f"The command requires more than {max_steps} steps.")
-        _apply_moves(scene, grounded["actions"])
-    goal = {"actions": [action["action"] for action in actions]}
+        goal = grounded["goal"]
+        remaining = None if max_steps is None else max_steps - len(actions)
+        result = _plan_clause(scene, goal, remaining)
+        if result["status"] != "success":
+            return result
+        goals.append(goal)
+        actions.extend(result["actions"])
+    goal = goals[0] if len(goals) == 1 else {"goals": goals}
+    if goal.get("relation") not in RELATION_FIELDS and goal.get("relation") not in GESTURES:
+        goal["actions"] = [action["action"] for action in actions]
     return _result("success", "Motion plan ready.", goal, actions, scene)

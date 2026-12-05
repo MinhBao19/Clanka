@@ -16,14 +16,15 @@ python3 -m motion --actions /tmp/baxter-actions.json \
 ```
 
 The CLI accepts the reasoning response or its `actions` array. Each action
-identifies a motion, its arm, and an optional target object by ID. Scene
+identifies a motion and its object when applicable. Captured and directional
+actions also identify their arm. Scene
 poses are row-major 4×4 matrices with translation in metres. For a scene
 outside the Baxter base frame, supply a calibrated `base_from_frame` matrix.
 
 Each timestamp contains seven joint positions in radians and seven joint
 velocities in radians per second for each arm, plus normalized gripper
 openings. It also includes requested and achieved tool poses, object poses,
-and action phases. The action specifies the active arm. The other arm
+and action phases. Each sample identifies its active arm. The other arm
 holds its last pose.
 
 ## Import passive captures
@@ -79,6 +80,23 @@ The object follows the tool during transport and retains its starting
 orientation. Try “Move the glass slightly up” followed by “Move the glass
 slightly down” to lift it 5 cm and return it to the table. Gripper attachment
 for this action is modeled in the simulator.
+
+## Tabletop manipulation
+
+The simulator also accepts the original seven keyframed actions in
+plan JSON. `pick_up` and `release` control the simulated gripper and
+attachment. `move_to` transports a held object to the requested transform.
+`tilt_wrist` and `return_upright` perform the two wrist motions in a pour.
+`wave_object` sweeps the held object and `mix_wrist` rotates it back and
+forth. These actions can run in sequence with captured and directional
+actions. For example, “Drop the trash into the bin, then reach toward the
+glass” performs the transfer before the captured reach.
+
+The editable profiles in [keyframes.json](keyframes.json) define pose
+references, offsets, minimum durations and gripper opening. A keyframe can
+hold specific joints, set their angles or apply relative wrist offsets. The
+compiler solves the remaining joints with IK. To test another set of
+profiles, pass `--keyframes FILE` to the motion CLI.
 
 ## Rerun
 

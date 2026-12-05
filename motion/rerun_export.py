@@ -26,10 +26,13 @@ ARM_NAMES = ("left", "right")
 ARM_PALETTE = [(91, 155, 241), (250, 156, 76), (85, 202, 168), (194, 129, 238),
                (239, 103, 123), (223, 203, 81), (131, 191, 87)]
 ACTION_LABELS = {"reach": "Reach", "reach_left": "Reach L", "tilt_right": "Tilt R",
-                 "tilt_left": "Tilt L", "press_right": "Press R", "move_relative": "Move"}
-PHASE_LABELS = {"approach": "Prep", "capture": "Motion", "transport": "Carry"}
+                 "tilt_left": "Tilt L", "press_right": "Press R", "move_relative": "Move",
+                 "pick_up": "Pick", "move_to": "Move", "tilt_wrist": "Tilt", "return_upright": "Upright",
+                 "release": "Release", "wave_object": "Wave", "mix_wrist": "Mix"}
+PHASE_LABELS = {"approach": "Prep", "capture": "Motion", "transport": "Carry",
+                "pregrasp": "Prep", "hold_tilt": "Hold"}
 JOINT_MODE_COLORS = {"IK": (94, 169, 236), "Recorded": (246, 172, 67),
-                     "Keyframe": (177, 134, 227), "Hold": (124, 135, 146)}
+                     "Gesture": (222, 143, 84), "Keyframe": (177, 134, 227), "Hold": (124, 135, 146)}
 OBJECT_TRAILS = "world/trails/objects"
 TOOL_TRAILS = {
     "world/trails/tool_target": ("tool_target", (241, 165, 82)),
@@ -469,6 +472,8 @@ def _joint_marker_frame(sample, poses, arm, anchors, active_arm):
             mode = "Recorded" if name in sample["locked_joints_rad"] else "Hold"
         elif name not in sample["locked_joints_rad"]:
             mode = "IK"
+        elif sample["action"] in ("wave_object", "mix_wrist"):
+            mode = "Gesture"
         else:
             mode = "Keyframe"
         colors.append(JOINT_MODE_COLORS[mode])

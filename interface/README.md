@@ -47,6 +47,11 @@ For a captured gesture, try `Reach toward the glass, then tilt left` or
 `reach`, `reach_left`, `tilt_right`, `tilt_left`, and `press_right`. Their
 source recordings are listed in the [motion documentation](../motion/README.md).
 
+The controller also supports placing, dropping, pouring, waving, and mixing.
+Try `Put the glass on the coffee coaster`, `Pour the can into the glass`, or
+`Mix the bottle, then move the glass 2 cm left`. These plans use the original
+pick-up, transport, wrist, gesture, and release keyframes.
+
 The app streams to the shared `clanka` Rerun viewer on a graphical desktop.
 Rerun shows the robot, object poses and dimensions, joint data, tool targets,
 and timeline lanes for commands, actions, and the decision model. The

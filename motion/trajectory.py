@@ -1,4 +1,4 @@
-"""Retarget captured Baxter primitives into time-parameterised joint motion."""
+"""Compile captured arm motions and object manipulation profiles into joint trajectories."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -7,6 +7,7 @@ import math
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 
+from .keyframes import MotionStep, _transform, manipulation_profiles, manipulation_steps
 from .kinematics import BaxterKinematics, MotionIKError, SIDES
 from .passive import PRIMITIVES, clips
 from .tabletop import TOP_Z, X_LIMITS, Y_LIMITS
@@ -18,23 +19,10 @@ APPROACH_S = 0.6
 
 
 @dataclass
-class _Step:
-    phase: str
-    duration: float
-    target: np.ndarray
-    q: np.ndarray
-    recorded: tuple = ()
-
-
-def _transform(value, label):
-    matrix = np.asarray(value, dtype=float)
-    if (matrix.shape != (4, 4) or not np.isfinite(matrix).all()
-            or not np.allclose(matrix[3], [0, 0, 0, 1], atol=1e-8)):
-        raise ValueError(f"{label} must be a finite homogeneous 4×4 transform")
-    basis = matrix[:3, :3]
-    if not np.allclose(basis.T @ basis, np.eye(3), atol=1e-5) or np.linalg.det(basis) <= 0:
-        raise ValueError(f"{label} must contain a proper rotation")
-    return matrix
+class _Held:
+    object_id: str
+    tool_from_object: np.ndarray
+    settle_at: np.ndarray | None = None
 
 
 def _scene(scene):
@@ -150,7 +138,7 @@ def _solve_clip(kind, solver, recording, seed, anchor, frame, targeted):
         try:
             for duration, target in _targets(kind, solver, recording, oriented, frame):
                 previous = solver.solve(target, previous)
-                solved.append(_Step("capture" if solved else "approach", duration, target, previous))
+                solved.append(MotionStep("capture" if solved else "approach", duration, target, previous))
         except MotionIKError as exc:
             failure = exc
             phase = "capture" if solved else "approach"
@@ -169,7 +157,7 @@ def _recorded_wrist(solver, recording, seed):
     for index in range(1, len(times)):
         q = seed.copy()
         q[-3:] = np.clip(q[-3:] + relative[index], low, high)
-        targets.append(_Step("capture", times[index] - times[index - 1], solver.forward(q), q, solver.joint_names[-3:]))
+        targets.append(MotionStep("capture", times[index] - times[index - 1], solver.forward(q), q, solver.joint_names[-3:]))
     return targets
 
 
@@ -211,7 +199,7 @@ def _object_above_table(center, lower, upper):
             or center[1] + upper[1] <= Y_LIMITS[0] or center[1] + lower[1] >= Y_LIMITS[1])
 
 
-def _relative_move(solver, previous, obj, pose, size, offset):
+def _relative_move(solver, previous, obj, pose, size, offset, already_held):
     vertices, _, _ = voxel_mesh(obj["tag"], size)
     rotated = vertices @ pose[:3, :3].T
     lower, upper = rotated.min(axis=0), rotated.max(axis=0)
@@ -219,21 +207,25 @@ def _relative_move(solver, previous, obj, pose, size, offset):
     if not _object_above_table(origin + offset, lower, upper):
         raise MotionIKError("move_relative/transport: object destination crosses the tabletop")
 
-    # Retarget a recorded reach to a point above the world-space top of the prop.
-    top = np.eye(4)
-    top[:3, 3] = origin
-    top[2, 3] += upper[2]
-    kind = "reach" if solver.arm == "right" else "reach_left"
-    recording, steps = _retarget(kind, solver, clips()[kind], previous, top, [0, 0, 0])
-    contact = steps[-1].target.copy()
-    contact[:3, 3] = top[:3, 3]
-    try:
-        q = solver.solve(contact, steps[-1].q)
-    except MotionIKError as exc:
-        raise MotionIKError(f"move_relative/contact: {exc}") from exc
-    steps.append(_Step("contact", APPROACH_S, contact, q))
-    contact = solver.forward(q)
-    steps.append(_Step("grip", 0.25, contact, q))
+    if already_held:
+        recording, steps, q = None, [], previous
+        contact = solver.forward(q)
+    else:
+        # Retarget a recorded reach to a point above the world-space top of the prop.
+        top = np.eye(4)
+        top[:3, 3] = origin
+        top[2, 3] += upper[2]
+        kind = "reach" if solver.arm == "right" else "reach_left"
+        recording, steps = _retarget(kind, solver, clips()[kind], previous, top, [0, 0, 0])
+        contact = steps[-1].target.copy()
+        contact[:3, 3] = top[:3, 3]
+        try:
+            q = solver.solve(contact, steps[-1].q)
+        except MotionIKError as exc:
+            raise MotionIKError(f"move_relative/contact: {exc}") from exc
+        steps.append(MotionStep("contact", APPROACH_S, contact, q))
+        contact = solver.forward(q)
+        steps.append(MotionStep("grip", 0.25, contact, q, opening=0., attachment="grasp"))
 
     end = contact.copy()
     end[:3, 3] += offset
@@ -246,10 +238,10 @@ def _relative_move(solver, previous, obj, pose, size, offset):
             target = contact.copy()
             target[:3, 3] += (waypoint / count) * offset
             q = end_q if count == 1 else solver.solve(target, q)
-            steps.append(_Step("transport", distance / (0.12 * count), target, q))
+            steps.append(MotionStep("transport", distance / (0.12 * count), target, q))
     except MotionIKError as exc:
         raise MotionIKError(f"move_relative/transport: {exc}") from exc
-    steps.append(_Step("release", 0.25, end, q))
+    steps.append(MotionStep("release", 0.25, end, q, opening=1., attachment="release"))
     return recording, steps, contact, (lower, upper)
 
 
@@ -267,13 +259,17 @@ def _segments(previous, end, start_tool, target, ticks, rate):
 
 
 def compile_trajectory(
-    plan, scene, model: BaxterKinematics, *, sample_hz=30, command=None,
+    plan, scene, model: BaxterKinematics, *, sample_hz=30, command=None, profile=None,
     initial_positions_rad=None, initial_gripper_open=1.0,
 ):
     """Return time-stamped position and velocity vectors for both arms."""
     if not isinstance(sample_hz, (int, float)) or not math.isfinite(sample_hz) or not 0 < sample_hz <= 250:
         raise ValueError("sample_hz must be in (0, 250]")
     base, objects = _scene(scene)
+    default_profiles = manipulation_profiles()
+    manipulation_actions = default_profiles["actions"].keys()
+    allowed = manipulation_actions | PRIMITIVES.keys() | {"move_relative"}
+    profile = default_profiles if profile is None else profile
     actions = _actions(plan)
     commands = _command_segments(plan, len(actions), command)
     sizes = {item["object_id"]: object_size_m(item) for item in scene["objects"]}
@@ -300,9 +296,10 @@ def compile_trajectory(
 
     samples, keyframes = [], []
     stopped = [0.0] * 7
-    held = None
+    holds = {}
 
-    def sample(index, action, phase, arm, q, qdot, target_pose, fk, recorded=()):
+    def sample(index, action, phase, arm, q, qdot, target_pose, fk, locks=(), mode="ik"):
+        held_objects = {side: hold.object_id for side, hold in holds.items()}
         samples.append({
             "time_s": len(samples) / sample_hz,
             "action_index": index,
@@ -310,8 +307,9 @@ def compile_trajectory(
             "phase": phase,
             "active_arm": arm,
             "object_id": action.get("object_id"),
-            "target_id": None,
-            "held_object_id": held,
+            "target_id": action.get("target_id"),
+            "held_object_id": held_objects.get(arm, next(iter(held_objects.values()), None)),
+            "held_objects": held_objects,
             **{
                 side: {
                     "positions_rad": (q if side == arm else current[side]).tolist(),
@@ -323,8 +321,8 @@ def compile_trajectory(
             "tool_target": target_pose.tolist(),
             "tool_pose": fk.tolist(),
             "object_poses": poses,
-            "locked_joints_rad": {name: float(q[joint_names[arm].index(name)]) for name in recorded},
-            "control_mode": "recorded" if recorded else "ik",
+            "locked_joints_rad": {name: float(q[joint_names[arm].index(name)]) for name in locks},
+            "control_mode": mode,
         })
 
     tool = model.forward(current[model.arm])
@@ -334,20 +332,26 @@ def compile_trajectory(
         if not isinstance(action, dict):
             raise ValueError(f"action {index} must be a JSON object")
         kind, object_id = action.get("action"), action.get("object_id")
-        if not isinstance(kind, str) or (kind != "move_relative" and kind not in PRIMITIVES):
-            raise ValueError(f"action {index} is not a captured primitive: {kind!r}")
-        if kind == "move_relative":
+        if not isinstance(kind, str) or kind not in allowed:
+            raise ValueError(f"action {index} is unsupported: {kind!r}")
+        if kind not in PRIMITIVES:
             if object_id is None:
-                raise ValueError(f"action {index}: move_relative requires a target object")
-            arm = action.get("arm", model.arm)
+                raise ValueError(f"action {index}: {kind} requires a target object")
+            holding_arm = next((side for side, hold in holds.items() if hold.object_id == object_id), None)
+            arm = action.get("arm", holding_arm or model.arm)
             if arm not in SIDES:
-                raise ValueError(f"action {index}: move_relative arm must be left or right")
+                raise ValueError(f"action {index}: {kind} arm must be left or right")
+            if holding_arm is not None and holding_arm != arm:
+                raise ValueError(f"action {index}: {object_id} is held by the {holding_arm} arm")
         else:
             arm = PRIMITIVES[kind][0]
         if action.get("arm", arm) != arm:
             raise ValueError(f"action {index}: {kind} uses the {arm} arm")
         if object_id is not None and (not isinstance(object_id, str) or object_id not in objects):
             raise ValueError(f"action {index}: unknown target object {object_id!r}")
+        target_id = action.get("target_id")
+        if target_id is not None and (not isinstance(target_id, str) or target_id not in objects):
+            raise ValueError(f"action {index}: unknown target object {target_id!r}")
         if arm not in models:
             models[arm] = BaxterKinematics(arm)
         solver = models[arm]
@@ -355,10 +359,33 @@ def compile_trajectory(
         start_tool = solver.forward(previous)
         object_pose = objects.get(object_id)
         size = sizes[object_id][0] if object_id is not None else None
+        hold = holds.get(arm)
+        recording = None
         try:
             if kind == "move_relative":
+                if hold and hold.object_id != object_id:
+                    raise ValueError(f"action {index}: {arm} arm is already holding {hold.object_id}")
                 recording, solved, contact, bounds = _relative_move(
                     solver, previous, items[object_id], object_pose, size, _base_offset(action, base, solver),
+                    already_held=hold is not None,
+                )
+            elif kind in manipulation_actions:
+                if kind == "pick_up" and hold:
+                    raise ValueError(f"action {index}: {arm} arm is already holding {hold.object_id}")
+                if kind != "pick_up" and (not hold or hold.object_id != object_id):
+                    raise ValueError(f"action {index}: {kind} requires holding {object_id}")
+                destination = objects.get(target_id)
+                if "target_transform" in action:
+                    destination = base @ _transform(action["target_transform"], f"action {index} target_transform")
+                elif kind == "tilt_wrist":
+                    raise ValueError(f"action {index}: tilt_wrist requires an object target_transform")
+                if kind in {"move_to", "tilt_wrist", "return_upright"}:
+                    hold.settle_at = destination
+                elif kind == "release" and "target_transform" in action:
+                    hold.settle_at = destination
+                solved = manipulation_steps(
+                    profile, action, solver, previous, items[object_id]["tag"], object_pose,
+                    destination, hold.tool_from_object if hold else None,
                 )
             elif object_pose is None and kind.startswith("tilt"):
                 recording = clips()[kind][0]
@@ -367,10 +394,13 @@ def compile_trajectory(
                 recording, solved = _retarget(kind, solver, clips()[kind], previous, object_pose, size)
         except MotionIKError as exc:
             raise MotionIKError(f"action {index} {exc}") from exc
+        if hold and kind not in {"move_to", "tilt_wrist", "return_upright", "release"}:
+            hold.settle_at = None
         for step in solved:
             phase, duration, target, end = step.phase, step.duration, step.target, step.q
             opening = grip[arm]
-            end_opening = {"grip": 0.0, "release": 1.0}.get(phase, opening)
+            end_opening = opening if step.opening is None else step.opening
+            mode = "recorded" if recording and step.locks else "keyframe" if step.locks else "ik"
             minimum = np.max(1.875 * abs(end - previous) / solver.velocity_limits)
             ticks = max(1, math.ceil(max(duration, minimum) * sample_hz))
             for q, qdot, desired, fraction in _segments(previous, end, start_tool, target, ticks, sample_hz):
@@ -379,7 +409,7 @@ def compile_trajectory(
                 if X_LIMITS[0] < x < X_LIMITS[1] and Y_LIMITS[0] < y < Y_LIMITS[1] and z < TOP_Z:
                     raise MotionIKError(f"action {index} {kind}/{phase}: tool path crosses the tabletop")
                 grip[arm] = opening + fraction * (end_opening - opening)
-                if phase == "transport":
+                if kind == "move_relative" and phase == "transport":
                     # The virtual gripper constrains translation in scene axes.
                     # Keep the prop's original orientation throughout the move.
                     moved = object_pose.copy()
@@ -390,17 +420,25 @@ def compile_trajectory(
                         raise MotionIKError(f"action {index} {kind}/{phase}: object path crosses the tabletop")
                     objects[object_id] = moved
                     poses = {**poses, object_id: moved.tolist()}
-                elif phase == "grip" and fraction == 1:
-                    held = object_id
-                elif phase == "release" and fraction == 1:
-                    held = None
-                sample(index, action, phase, arm, q, qdot, desired, achieved, step.recorded)
+                elif hold and kind != "move_relative":
+                    objects[hold.object_id] = achieved @ hold.tool_from_object
+                    poses = {**poses, hold.object_id: objects[hold.object_id].tolist()}
+                if fraction == 1 and step.attachment == "grasp":
+                    hold = _Held(object_id, np.linalg.solve(achieved, objects[object_id]))
+                    holds[arm] = hold
+                elif fraction == 1 and step.attachment == "release":
+                    if hold and hold.settle_at is not None:
+                        objects[hold.object_id] = hold.settle_at.copy()
+                        poses = {**poses, hold.object_id: hold.settle_at.tolist()}
+                    holds.pop(arm, None)
+                    hold = None
+                sample(index, action, phase, arm, q, qdot, desired, achieved, step.locks, mode)
             previous = end
             start_tool = target if phase == "transport" else solver.forward(end)
             keyframes.append({
                 "sample_index": len(samples) - 1, "action_index": index,
                 "phase": phase,
-                **({"episode_id": recording["episode_id"]} if phase in {"approach", "capture"} else {}),
+                **({"episode_id": recording["episode_id"]} if recording and phase in {"approach", "capture"} else {}),
             })
         current[arm] = previous
 
@@ -412,7 +450,8 @@ def compile_trajectory(
         "command_segments": commands,
         "object_sizes_m": {object_id: size for object_id, (size, _) in sizes.items()},
         "object_size_sources": {object_id: source for object_id, (_, source) in sizes.items()},
-        "final_held_object_id": None,
+        "final_held_object_id": samples[-1]["held_object_id"],
+        "final_held_objects": samples[-1]["held_objects"],
         "samples": samples,
         "keyframes": keyframes,
     }
