@@ -1,5 +1,11 @@
 # RobotSim
 
+For two-way physical Baxter arm synchronization, see the
+[digital twin guide](tools/digital_twin/README.md). It adds a ROS 1 hardware agent,
+a local gateway, and `./start-digital-twin.sh`. Drive mode becomes available on
+the initial healthy connection; `--follow-only` disables digital motion.
+ROS/network configuration and hardware commissioning are required.
+
 ## Native Rerun latency patch (this branch)
 
 ```bash

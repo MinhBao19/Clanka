@@ -8,8 +8,8 @@ use std::{
 };
 
 fn request(path: &str, body: Option<Value>) -> Result<Value, String> {
-    // Motion remains restricted to the local simulator. Reuse connections
-    // instead of starting a curl process for every sample and command.
+    // A digital-twin gateway can route explicit joint commands to hardware.
+    // Reuse connections instead of starting a curl process per sample.
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     let agent = AGENT.get_or_init(|| {
         ureq::Agent::new_with_config(
@@ -20,7 +20,8 @@ fn request(path: &str, body: Option<Value>) -> Result<Value, String> {
                 .build(),
         )
     });
-    let url = format!("http://127.0.0.1:8001/api/v1/{path}");
+    let base = std::env::var("CLANKA_API_URL").unwrap_or_else(|_| "http://127.0.0.1:8001".into());
+    let url = format!("{}/api/v1/{path}", base.trim_end_matches('/'));
     let response = match body {
         Some(body) => agent.post(&url).send_json(body),
         None => agent.get(&url).call(),
@@ -307,8 +308,17 @@ impl RobotControls {
             }));
     }
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        if std::env::var_os("CLANKA_DIGITAL_TWIN").is_some() {
+            ui.colored_label(
+                egui::Color32::YELLOW,
+                "BAXTER DIGITAL TWIN — hardware gateway connected",
+            );
+            ui.label("Follow mode blocks motion. Drive mode can move physical arms.");
+        }
         self.update(ui);
-        ui.strong("Local RobotSim • simulator only");
+        if std::env::var_os("CLANKA_DIGITAL_TWIN").is_none() {
+            ui.strong("Local RobotSim • simulator only");
+        }
         ui.label(if self.fresh() {
             "Live feedback"
         } else {

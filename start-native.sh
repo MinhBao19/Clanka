@@ -3,7 +3,8 @@ set -euo pipefail
 project_dir=$(cd "$(dirname "$0")" && pwd)
 backend_dir=${BAXTER_PROJECT_DIR:-$project_dir}
 source_dir=${RERUN_SOURCE_DIR:-$project_dir/rerun}
-api_url=http://127.0.0.1:8001
+api_url=${CLANKA_API_URL:-http://127.0.0.1:8001}
+export CLANKA_API_URL="$api_url"
 
 if [[ -f "$backend_dir/scripts/compose.sh" ]]; then
     (cd "$backend_dir" && ./scripts/compose.sh stop studio)
