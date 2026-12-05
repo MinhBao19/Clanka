@@ -1,6 +1,7 @@
 """Compile a calibrated tabletop preview and drive it over the Baxter agent lease."""
 
 import json
+from copy import deepcopy
 from dataclasses import dataclass
 from http.client import HTTPException
 from math import isfinite
@@ -256,8 +257,12 @@ class HardwareClient:
                 raise RuntimeError("Start with the electric gripper fully open and stationary.")
         return state
 
-    def execute(self, program: Program, cancel: Event):
-        """Dispatch frozen targets at a bounded rate, using measured acknowledgements."""
+    def execute(self, program: Program, cancel: Event, *, on_feedback=None):
+        """Dispatch the reviewed targets and optionally report (index, target, state).
+
+        The callback receives the snapshot checked before each accepted command.
+        It runs in the drive loop and should return promptly.
+        """
         if cancel.is_set():
             raise RuntimeError("Hardware run cancelled.")
         initial = program.start
@@ -278,8 +283,9 @@ class HardwareClient:
         deadline = sequence_at + MAX_DURATION + 30
         holding = False
 
-        def tick(target, opening=None, *, check_grasp=True):
+        def tick(index, opening=None, *, check_grasp=True):
             nonlocal sequence, sequence_at
+            target = program.targets[index]
             now = monotonic()
             if cancel.is_set() or now >= deadline:
                 raise RuntimeError("Hardware run cancelled." if cancel.is_set() else "Hardware run timed out.")
@@ -306,30 +312,32 @@ class HardwareClient:
             result = self._request("/command", payload)
             if result.get("accepted") is not True:
                 raise RuntimeError("Baxter did not accept the motion update.")
+            if on_feedback is not None:
+                on_feedback(index, target.copy(), deepcopy(state))
             cancel.wait(max(0., PERIOD - (monotonic() - now)))
             return measured, grip, result
 
-        def settle(target):
+        def settle(index):
             expires = monotonic() + 2.
             while monotonic() < expires:
-                measured, _, _ = tick(target)
-                if _distance(measured, target) <= SETTLE_TOLERANCE:
+                measured, _, _ = tick(index)
+                if _distance(measured, program.targets[index]) <= SETTLE_TOLERANCE:
                     return
             raise RuntimeError("Baxter did not reach the joint target.")
 
         try:
-            for index, target in enumerate(program.targets):
-                tick(target)
+            for index in range(len(program.targets)):
+                tick(index)
                 if index in program.gripper_steps:
-                    settle(target)
+                    settle(index)
                     opening = program.gripper_steps[index]
-                    _, _, response = tick(target, opening, check_grasp=False)
+                    _, _, response = tick(index, opening, check_grasp=False)
                     command = response.get("gripper_command")
                     if not isinstance(command, str) or not command:
                         raise RuntimeError("Baxter did not acknowledge the gripper request.")
                     expires = monotonic() + 4.
                     while monotonic() < expires:
-                        _, grip, _ = tick(target, check_grasp=False)
+                        _, grip, _ = tick(index, check_grasp=False)
                         reached = (grip.get("released") is True and grip.get("opening", -1) >= 0.95
                                    if opening else grip.get("gripping") is True)
                         if grip.get("command") == command and grip.get("moving") is False and reached:
@@ -337,7 +345,7 @@ class HardwareClient:
                             break
                     else:
                         raise RuntimeError("Baxter did not confirm the requested grasp or release.")
-            settle(program.targets[-1])
+            settle(len(program.targets) - 1)
             if cancel.is_set():
                 raise RuntimeError("Hardware run cancelled.")
         except BaseException:

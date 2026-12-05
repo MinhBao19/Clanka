@@ -10,7 +10,9 @@ from urllib.error import HTTPError
 
 import pytest
 import numpy as np
+from rerun.chunk import RrdReader
 
+from interface import RECORDING_NAME
 from interface.__main__ import ControllerHandler
 from interface.hardware import Calibration, HardwareClient, Program, prepare
 from interface.session import ControllerSession
@@ -146,7 +148,7 @@ def test_captured_preview_uses_the_measured_table_height(mock_baxter):
 
 
 def test_controller_preview_confirmation_and_stop(mock_baxter, tmp_path):
-    port, _, state, events = mock_baxter
+    port, model, state, events = mock_baxter
     scene = json.loads((ROOT / "reasoning" / "demo_scene.json").read_text(encoding="utf-8"))
     scene["frame_id"] = "test-table"
     scene["objects"][0]["transform"][0][3] = 0.55
@@ -173,6 +175,9 @@ def test_controller_preview_confirmation_and_stop(mock_baxter, tmp_path):
             ready = wait_for(get_preview)
             assert ready["hardware"]["preview"] is not None, ready["last_event"]
             assert not events
+            with controller.recording_access:
+                preview_finished = controller._last_time_s
+            trajectory = json.loads((tmp_path / f"{ready['revision']:06d}" / "trajectory.json").read_text())
             review = {"revision": ready["revision"], "preview_id": ready["hardware"]["preview"]["id"], "confirmed": True}
             with pytest.raises(HTTPError) as rejected:
                 request("/api/hardware/execute", {**review, "confirmed": False})
@@ -186,11 +191,27 @@ def test_controller_preview_confirmation_and_stop(mock_baxter, tmp_path):
             assert stopped["hardware"]["preview"] is None
             assert stopped["scene"] == ready["scene"]
             assert events[-1][0] == "/stop" and state["session"] is None
+            sent = [body["positions"] for path, body in events if path == "/command"]
+            expected = [dict(zip(model.joint_names, frame["right"]["positions_rad"]))
+                        for frame in trajectory["samples"][:len(sent)]]
+            assert sent == expected
             with pytest.raises(HTTPError) as consumed:
                 request("/api/hardware/execute", {**review, "revision": stopped["revision"]})
             assert consumed.value.code == 400
     finally:
         controller.close()
+    paths = {"/telemetry/hardware/right/measured", "/telemetry/hardware/right/target"}
+    frames = {path: {} for path in paths}
+    for chunk in RrdReader(controller.recording_file(RECORDING_NAME)).stream():
+        if chunk.entity_path in paths:
+            batch = chunk.to_record_batch()
+            if "sim_time" in batch.schema.names and "Scalars:scalars" in batch.schema.names:
+                times = batch["sim_time"].cast("int64").to_pylist()
+                frames[chunk.entity_path].update(zip(times, batch["Scalars:scalars"].to_pylist()))
+    measured, target = (frames[f"/telemetry/hardware/right/{key}"] for key in ("measured", "target"))
+    assert measured and measured.keys() == target.keys()
+    assert min(measured) > round(preview_finished * 1e9)
+    assert target[min(target)] == pytest.approx(list(sent[0].values()))
 
 
 def test_waits_for_grasp_and_release(mock_baxter):
@@ -203,6 +224,46 @@ def test_waits_for_grasp_and_release(mock_baxter):
     assert [body["gripper_open"] for path, body in events if "gripper_open" in body] == [0, 1]
     assert state["grippers"]["right"]["released"]
     assert events[-1][0] == "/stop"
+
+
+def test_reports_measured_feedback_for_each_accepted_target(mock_baxter):
+    port, model, _, events = mock_baxter
+    client = HardwareClient("right", model.joint_names_by_arm, port)
+    start = client.feedback()
+    first = {name: start["positions"][name] for name in model.joint_names}
+    later = {**first, "right_s0": first["right_s0"] + 0.004}
+    observed = []
+
+    def report(index, target, state):
+        assert events[-1] == ("/command", {"session": state["session"], "positions": target})
+        observed.append((index, dict(target), dict(state["positions"])))
+        target["right_s0"] += 1
+        state["positions"]["right_s0"] += 1
+
+    client.execute(Program({}, start, [first, later], {}), Event(), on_feedback=report)
+
+    assert observed == [
+        (0, first, start["positions"]),
+        (1, later, start["positions"]),
+        (1, later, {**start["positions"], **later}),
+    ]
+    assert events[-1][0] == "/stop"
+
+
+def test_releases_lease_if_feedback_callback_fails(mock_baxter):
+    port, model, state, events = mock_baxter
+    client = HardwareClient("right", model.joint_names_by_arm, port)
+    start = client.feedback()
+    target = {name: start["positions"][name] for name in model.joint_names}
+
+    def fail(*_):
+        raise RuntimeError("Telemetry write failed")
+
+    with pytest.raises(RuntimeError, match="Telemetry write failed"):
+        client.execute(Program({}, start, [target, target], {}), Event(), on_feedback=fail)
+
+    assert [path for path, _ in events] == ["/arm", "/command", "/stop"]
+    assert state["session"] is None
 
 
 def test_refuses_to_arm_after_baxter_moves(mock_baxter):

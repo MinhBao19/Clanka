@@ -127,8 +127,11 @@ scene and verify that the stock gripper TCP and motion keyframes fit the props
 and fingers installed on your Baxter.
 
 On the controller computer, use the root Python environment with
-`motion/requirements.txt` installed. Load the same `BAXTER_TWIN_TOKEN` used by
-the SDK host and start the shared Rerun viewer before launching the controller.
+`motion/requirements.txt` installed. Start the
+[Kinetic SDK agent](../tools/digital_twin/README.md#local-headless-kinetic-sdk)
+in motion mode for the selected arm, or connect the tunnel from the existing
+SDK host. Load the SDK agent's `BAXTER_TWIN_TOKEN` and start the shared Rerun
+viewer before launching the controller.
 
 ```bash
 source .env.twin
@@ -152,6 +155,13 @@ command. Stop the Windows backend with Ctrl+C in its terminal.
    minutes. If Baxter moved or the ROS agent restarted, prepare a new preview.
 3. Use **Stop Baxter command** to end the software run. After a run, verify the
    real object poses and update the scene before making another preview.
+
+During execution, the controller sends the joint targets from the reviewed
+preview. Rerun draws Baxter from measured joint feedback and shows the
+**Right/Left hardware angles** and **Hardware tracking error** plots in the same
+recording. The planned joint samples and the measured responses share the
+timeline, including the acknowledgements received while settling each target.
+Object poses show the plan's predicted positions.
 
 Hardware preview accepts actions for the arm selected with `--arm`. The
 controller uses a 0.12 rad/s planned joint speed cap, checks fresh feedback,

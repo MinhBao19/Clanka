@@ -145,6 +145,77 @@ class FakeBaxter:
         return {"left_gripper_tcp": matrix}
 
 
+def test_hardware_samples_show_measured_robot_and_aligned_targets(tmp_path, monkeypatch):
+    import rerun as rr
+
+    archive_path = tmp_path / "hardware.rrd"
+    live_path = tmp_path / "live.rrd"
+    layout_path = tmp_path / "view.rbl"
+    monkeypatch.setattr(rr, "GrpcSink", lambda url: rr.FileSink(live_path))
+    output = ControllerRecording(archive_path, layout_path, "rerun+http://recording.invalid:9877/proxy",
+                                 show_table=False)
+    model = FakeBaxter()
+    pose = np.eye(4).tolist()
+    planned = {"positions_rad": [0.1] * 7, "velocities_rad_s": [0.] * 7, "gripper_open": 1.}
+    initial = {"time_s": 0., "active_arm": "right", "action_index": 0, "action": "reach",
+               "phase": "approach", "object_id": None, "target_id": None, "left": planned,
+               "right": planned, "locked_joints_rad": {}, "object_poses": {}, "tool_pose": pose,
+               "tool_target": pose}
+    right_feedback = {"positions_rad": {"left": [0.17] * 7, "right": [0.14] * 7},
+                      "target_rad": [0.12] * 7, "feedback_age_s": 0.015, "gripper_open": {"right": 0.8}}
+    left_feedback = {"positions_rad": {"left": [0.21] * 7, "right": [0.16] * 7},
+                     "target_rad": [0.2] * 7, "feedback_age_s": 0.025}
+    samples = [initial, {**initial, "time_s": 0.1, "hardware": right_feedback},
+               {**initial, "time_s": 0.2, "active_arm": "left", "hardware": left_feedback}]
+    names = {arm: [f"{arm}_{index}" for index in range(7)] for arm in ("left", "right")}
+    trajectory = {"frame_id": "base", "active_arm": "right", "joint_names": names, "samples": samples}
+    try:
+        output.begin(trajectory, {"objects": []}, model, controller={"message": "Hardware test"}, time_s=0.)
+        output.write_samples(samples, model)
+        output.write_idle(0.3, model)
+        output.write_idle(0.4, model)
+    finally:
+        output.close()
+    assert {"left": 1., "right": 0.8} in model.grippers
+
+    def rows(path, entity, column):
+        result = {}
+        for chunk in RrdReader(path).stream():
+            if chunk.entity_path == entity:
+                batch = chunk.to_record_batch()
+                if column in batch.schema.names:
+                    times = batch["sim_time"].cast("int64").to_pylist()
+                    result.update(zip(times, batch[column].to_pylist(), strict=True))
+        return result
+
+    for path in (archive_path, live_path):
+        def scalars(entity):
+            return rows(path, f"/telemetry/{entity}", "Scalars:scalars")
+
+        first, second = 100_000_000, 200_000_000
+        assert scalars("hardware/right/target") == {first: [0.12] * 7}
+        assert scalars("hardware/left/target") == {second: [0.2] * 7}
+        assert scalars("hardware/right/measured") == {first: [0.14] * 7, second: [0.16] * 7}
+        assert scalars("hardware/left/measured") == {first: [0.17] * 7, second: [0.21] * 7}
+        assert scalars("hardware/feedback_age_s") == {first: [0.015], second: [0.025]}
+        errors = scalars("hardware/tracking_error_rad")
+        assert sorted(errors) == [first, second]
+        assert errors[first] == pytest.approx([0.02])
+        assert errors[second] == pytest.approx([0.01])
+        assert scalars("baxter/right/positions")[first] == [0.1] * 7
+        body = rows(path, "/world/robot_transforms", "Transform3D:translation")
+        assert body[first][0] == pytest.approx([0.17, 0., 0.])
+        assert body[second][0] == pytest.approx([0.21, 0., 0.])
+        assert body[400_000_000][0] == pytest.approx([0.21, 0., 0.])
+
+    viewer = Path(sys.executable).with_name("rerun")
+    if viewer.exists():
+        layout = subprocess.check_output([str(viewer), "rrd", "print", "-vvv", str(layout_path)], text=True)
+        for path in ("/telemetry/hardware/left/target", "/telemetry/hardware/right/measured",
+                     "/telemetry/hardware/tracking_error_rad"):
+            assert path in layout
+
+
 def test_rerun_writes_columnar_trajectory_and_blueprint(tmp_path):
     names = {arm: [f"{arm}_{index}" for index in range(7)] for arm in ("left", "right")}
     samples = []

@@ -9,6 +9,7 @@ from uuid import uuid4
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from queue import Empty, Full, Queue
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 from time import monotonic
@@ -90,6 +91,7 @@ class ControllerSession:
         self._preview = None
         self._hardware_cancel = Event()
         self._hardware_worker = None
+        self._hardware_feedback = Queue(maxsize=256)
         self._clock_origin = monotonic()
         self._last_time_s = -1.0
         self._stopping = Event()
@@ -355,11 +357,13 @@ class ControllerSession:
         try:
             if job is not None and kind == "samples":
                 self._advance(job, now, *sample_range)
-            elif job is None and kind == "idle":
+            elif job is None and kind == "idle" and not self._write_hardware_feedback():
                 self._last_time_s = self._timeline_time(now)
                 self._recording.write_idle(self._last_time_s, self._telemetry_model)
         except Exception:
             LOG.exception("Simulation telemetry failed")
+            if self._hardware_worker is not None:
+                self._hardware_cancel.set()
             if job is not None:
                 self._pending = None
                 failed = {
@@ -523,7 +527,8 @@ class ControllerSession:
             self._hardware_cancel.clear()
             revision = self.state["revision"] + 1
             scene = self.state["scene"]
-            event = {**preview.event, "kind": "hardware", "status": "running", "message": "Driving physical Baxter."}
+            event = {**preview.event, "kind": "hardware", "status": "running", "message": "Driving physical Baxter.",
+                     "preview_id": preview.identifier}
             worker = Thread(target=self._execute_hardware, args=(preview.program, revision, scene, event),
                             name="clanka-hardware", daemon=True)
             self._hardware_worker = worker
@@ -535,9 +540,55 @@ class ControllerSession:
         self._hardware_cancel.set()
         return self.state
 
+    def _queue_hardware_feedback(self, program, index, target, state):
+        try:
+            self._hardware_feedback.put_nowait((monotonic(), program.trajectory["samples"][index], target, state))
+        except Full as exc:
+            raise RuntimeError("Baxter telemetry is backed up. Hardware run stopped.") from exc
+
+    def _write_hardware_feedback(self):
+        samples = []
+        names = self._telemetry_model.joint_names_by_arm
+        while True:
+            try:
+                received, planned, target, state = self._hardware_feedback.get_nowait()
+            except Empty:
+                break
+            arm = planned["active_arm"]
+            measured = {side: [state["positions"][name] for name in names[side]] for side in names}
+            openings = {side: (state["grippers"].get(side) or {}).get("opening", planned[side]["gripper_open"])
+                        for side in names}
+            self._last_time_s = self._timeline_time(received)
+            samples.append({
+                **planned, "time_s": self._last_time_s,
+                "tool_target": planned["tool_pose"],
+                "tool_pose": self._telemetry_model.forward(measured[arm]).tolist(),
+                "hardware": {"positions_rad": measured, "target_rad": [target[name] for name in names[arm]],
+                             "feedback_age_s": state["feedback_age"], "gripper_open": openings},
+            })
+            self._arms_state = {
+                side: {**planned[side], "positions_rad": measured[side], "gripper_open": openings[side]}
+                for side in names
+            }
+        if samples:
+            self._recording.write_samples(samples, self._telemetry_model)
+        return bool(samples)
+
     def _execute_hardware(self, program, revision, scene, event):
         try:
-            self._hardware.execute(program, self._hardware_cancel)
+            with self.recording_access:
+                self._check_open()
+                self._last_time_s = self._timeline_time(monotonic())
+                self._recording.begin(
+                    program.trajectory, scene, self._telemetry_model,
+                    controller={**event, "revision": revision}, time_s=self._last_time_s,
+                )
+                preview_start = {**program.trajectory["samples"][0], "time_s": self._last_time_s}
+                self._recording.write_samples([preview_start], self._telemetry_model)
+            self._hardware.execute(
+                program, self._hardware_cancel,
+                on_feedback=lambda index, target, state: self._queue_hardware_feedback(program, index, target, state),
+            )
         except (RuntimeError, ValueError, OSError) as error:
             event = {**event, "status": "error", "message": str(error)}
         except Exception:
@@ -549,6 +600,10 @@ class ControllerSession:
         with self.recording_access:
             self._hardware_worker = None
             if not self._stopping.is_set():
+                try:
+                    self._write_hardware_feedback()
+                except (OSError, RuntimeError, ValueError):
+                    LOG.exception("Could not log final Baxter feedback to Rerun")
                 self._set_state(revision, scene, event)
                 self._last_time_s = self._timeline_time(monotonic())
                 try:

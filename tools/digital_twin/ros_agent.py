@@ -12,6 +12,7 @@ from baxter_arm import BaxterArm
 from core import ArmGate, JOINTS, positions
 from compat import BaseHTTPRequestHandler, ThreadingHTTPServer, finite, monotonic
 from http_util import authorized, read_json, reply, token
+from joint_udp import command_server, port_number
 
 
 def urdf_limits(xml):
@@ -70,7 +71,11 @@ def main():
     parser.add_argument('--electric-gripper', choices=('left', 'right'), action='append', default=[],
                         help='Enable calibrated electric gripper support on this limb')
     parser.add_argument('--port', type=int, default=8766)
+    parser.add_argument('--command-port', type=port_number, help='Enable the joint UDP receiver on this port')
+    parser.add_argument('--command-bind', help='IPv4 address for the joint UDP listener (default 127.0.0.1)')
     args = parser.parse_args()
+    if args.command_bind and args.command_port is None:
+        parser.error('--command-bind requires --command-port')
     def terminate(_signum, _frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
@@ -180,8 +185,14 @@ def main():
                         rospy.logerr(str(stop_error))
 
     def arm_drive(body, now):
+        transport = body.get('transport', 'http')
         arm = body.get('arm')
-        if arm is not None:
+        if transport not in ('http', 'udp'):
+            raise ValueError('Unknown drive command transport')
+        if transport == 'udp':
+            if args.command_port is None or arm is not None:
+                raise ValueError('UDP requires an enabled receiver and a both-arm lease')
+        elif arm is not None:
             if arm not in ('left', 'right') or arm not in grippers or body.get('instance') != instance:
                 raise ValueError('The requested Baxter instance and electric gripper are required')
             if not gate.ready(now):
@@ -193,14 +204,16 @@ def main():
             if (not grip or not grip['usable'] or not grip['ready'] or grip['moving']
                     or not grip['released'] or grip['opening'] < 0.95):
                 raise ValueError('The electric gripper must be ready and open')
-        elif gate.session and not gate.arm and gate.allow_motion and gate.ready(now):
+        elif (gate.session and gate.transport == 'http' and not gate.arm
+              and gate.allow_motion and gate.ready(now)):
             halt(now)
         session = uuid.uuid4().hex
-        gate.begin(session, now, arm=arm)
+        gate.begin(session, now, arm=arm, transport=transport)
         return {'session': session}
 
     def stop_drive(body, now):
-        if gate.session and (gate.arm or 'session' in body) and body.get('session') != gate.session:
+        if (gate.session and (gate.arm or gate.transport == 'udp' or 'session' in body)
+                and body.get('session') != gate.session):
             raise ValueError('Drive session changed')
         halt(now)
         return {'accepted': True}
@@ -270,22 +283,35 @@ def main():
     server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     thread = threading.Thread(target=control)
     thread.daemon = True
-    thread.start()
-    sys.stdout.write('Baxter agent on 127.0.0.1:%d; motion permission=%s; never auto-enables motors\n' %
-                     (args.port, not args.follow_only))
-    sys.stdout.flush()
+    udp_server = udp_thread = None
     try:
+        if args.command_port is not None:
+            udp_server = command_server((args.command_bind or '127.0.0.1', args.command_port), gate, secret)
+            udp_thread = threading.Thread(target=udp_server.serve_forever, kwargs={'poll_interval': 0.05})
+            udp_thread.daemon = True
+            udp_thread.start()
+            sys.stdout.write('Baxter joint UDP receiver on %s:%d\n' % udp_server.server_address)
+        thread.start()
+        sys.stdout.write('Baxter agent on 127.0.0.1:%d; motion permission=%s; never auto-enables motors\n' %
+                         (server.server_port, not args.follow_only))
+        sys.stdout.flush()
         server.serve_forever(poll_interval=0.1)
     except KeyboardInterrupt:
         pass
     finally:
+        if udp_thread is not None and udp_thread.is_alive():
+            udp_server.shutdown()
+            udp_thread.join()
+        if udp_server is not None:
+            udp_server.server_close()
+        stopped.set()
         with gate.lock:
             try:
                 halt(monotonic())
             except Exception as error:
                 rospy.logerr(str(error))
-        stopped.set()
-        thread.join(timeout=1)
+        if thread.is_alive():
+            thread.join(timeout=1)
         server.server_close()
         rospy.signal_shutdown('Digital twin stopped')
 

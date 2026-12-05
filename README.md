@@ -156,6 +156,9 @@ the [digital twin setup](tools/digital_twin/README.md). It covers the ROS 1
 agent, gateway, and `./start-digital-twin.sh`. Follow-only mode mirrors measured
 arm positions into the twin.
 
+To apply live RobotSim arm poses to physical Baxter over UDP, use the
+[joint command sender and ROS receiver](tools/digital_twin/README.md#stream-robotsim-arm-poses-over-udp).
+
 ## Pull and apply updates
 
 Commit or stash your own source changes before pulling. Then:
