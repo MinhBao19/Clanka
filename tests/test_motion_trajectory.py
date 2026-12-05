@@ -166,12 +166,19 @@ def test_relative_move_rejects_invalid_offsets(scene, robot, offset):
         compile_trajectory([_move(offset)], scene, robot)
 
 
-def test_relative_move_rejects_unreachable_or_below_table(scene, robot):
-    with pytest.raises(MotionIKError, match="object destination crosses the tabletop"):
-        compile_trajectory([_move([0, 0, -.01])], scene, robot)
+def test_relative_move_rejects_unreachable_distance(scene, robot):
     for distance in (2., 1e308, 10**400):
         with pytest.raises(MotionIKError, match="move_relative/transport: .*unreachable"):
             compile_trajectory([_move([0, 0, distance])], scene, robot)
+
+
+def test_relative_move_below_table_is_allowed_for_virtual_props(scene, robot):
+    move = [_move([0, 0, -.01])]
+    samples = compile_trajectory(move, scene, robot)["samples"]
+    start, end = (sample["object_poses"]["glass_1"][2][3] for sample in (samples[0], samples[-1]))
+    assert end == pytest.approx(start - 0.01)
+    with pytest.raises(MotionIKError, match="object destination crosses the tabletop"):
+        compile_trajectory(move, scene, robot, check_segment=lambda *_: True)
 
 
 def test_real_baxter_model_compiles_a_pour_with_recorded_wrist_and_ik(scene, robot):

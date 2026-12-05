@@ -1,4 +1,5 @@
 import argparse
+from contextlib import nullcontext
 from pathlib import Path
 import subprocess
 
@@ -9,6 +10,7 @@ import rerun.blueprint as rrb
 import trimesh
 
 from streaming import stream
+from tools.digital_twin.perception_overlay import DEFAULT_SCENE_URL, PerceptionPoller
 
 
 def send_blueprint(args, robot_names):
@@ -288,7 +290,9 @@ def run(args):
     send_blueprint(args, robot_names)
     print(f"Bridge running with bounded {args.log_api} batches. Select log_time and Follow live.", flush=True)
     try:
-        stream(args, api.body_ids, initial_states, revision)
+        perception = PerceptionPoller(args.perception_url) if args.perception_url else nullcontext()
+        with perception as poller:
+            stream(args, api.body_ids, initial_states, revision, perception=poller)
     finally:
         api.session.close()
         recording = rr.get_global_data_recording()
@@ -304,6 +308,8 @@ if __name__ == "__main__":
     parser.add_argument("--rate", type=float, default=30, help="3D sampling rate (Hz)")
     parser.add_argument("--telemetry-rate", type=float, default=10)
     parser.add_argument("--connect", help="Existing viewer proxy URL, e.g. rerun+http://127.0.0.1:9877/proxy")
+    parser.add_argument("--perception-url", nargs="?", const=DEFAULT_SCENE_URL,
+                        help="Overlay live measurements when the simulator world is Baxter's base")
     parser.add_argument("--log-api", choices=("rows", "columns"), default="rows",
                         help="Grouped live rows (default), or explicit send_columns batches")
     parser.add_argument("--batch-ms", type=float, default=8, help="Maximum accumulation window (milliseconds)")

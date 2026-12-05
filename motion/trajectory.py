@@ -11,7 +11,7 @@ from .keyframes import MotionStep, _transform, manipulation_profiles, manipulati
 from .kinematics import BaxterKinematics, MotionIKError, SIDES
 from .passive import PRIMITIVES, clips
 from .tabletop import TOP_Z, X_LIMITS, Y_LIMITS
-from .voxels import object_size_m, voxel_mesh
+from .voxels import object_size_m
 
 
 GRIPPER_YAW_DEG = {"left": 135, "right": 225}
@@ -194,7 +194,7 @@ def _recorded_wrist(solver, recording, seed):
 
 
 def _retarget(kind, solver, recordings, previous, object_pose, size, *, check_segment=None, opening=1.,
-              floor_z=TOP_Z + 0.01):
+              floor_z=None):
     anchor, frame = _anchor(kind, solver.arm, object_pose, size)
     for recording in recordings:
         try:
@@ -227,18 +227,17 @@ def _base_offset(action, base, solver):
     return base[:3, :3] @ offset
 
 
-def _object_above_table(center, lower, upper):
-    return (center[2] + lower[2] >= TOP_Z - 1e-6
-            or center[0] + upper[0] <= X_LIMITS[0] or center[0] + lower[0] >= X_LIMITS[1]
-            or center[1] + upper[1] <= Y_LIMITS[0] or center[1] + lower[1] >= Y_LIMITS[1])
+def _object_above_table(center, half_extents):
+    return (center[2] - half_extents[2] >= TOP_Z - 1e-6
+            or center[0] + half_extents[0] <= X_LIMITS[0] or center[0] - half_extents[0] >= X_LIMITS[1]
+            or center[1] + half_extents[1] <= Y_LIMITS[0] or center[1] - half_extents[1] >= Y_LIMITS[1])
 
 
-def _relative_move(solver, previous, obj, pose, size, offset, already_held, *, check_segment=None, opening=1.):
-    vertices, _, _ = voxel_mesh(obj["tag"], size)
-    rotated = vertices @ pose[:3, :3].T
-    lower, upper = rotated.min(axis=0), rotated.max(axis=0)
+def _relative_move(solver, previous, pose, size, offset, already_held, *, check_segment=None,
+                   opening=1., check_object_clearance=False):
+    half_extents = np.abs(pose[:3, :3]) @ (np.asarray(size) / 2)
     origin = pose[:3, 3]
-    if not _object_above_table(origin + offset, lower, upper):
+    if check_object_clearance and not _object_above_table(origin + offset, half_extents):
         raise MotionIKError("move_relative/transport: object destination crosses the tabletop")
 
     def solve(target, seed, grip):
@@ -254,10 +253,11 @@ def _relative_move(solver, previous, obj, pose, size, offset, already_held, *, c
         # Retarget a recorded reach to a point above the world-space top of the prop.
         top = np.eye(4)
         top[:3, 3] = origin
-        top[2, 3] += upper[2]
+        top[2, 3] += half_extents[2]
         kind = "reach" if solver.arm == "right" else "reach_left"
         recording, steps = _retarget(kind, solver, clips()[kind], previous, top, [0, 0, 0],
-                                     check_segment=check_segment, opening=opening)
+                                     check_segment=check_segment, opening=opening,
+                                     floor_z=TOP_Z + 0.01 if check_segment is not None else None)
         contact = steps[-1].target.copy()
         contact[:3, 3] = top[:3, 3]
         try:
@@ -283,7 +283,7 @@ def _relative_move(solver, previous, obj, pose, size, offset, already_held, *, c
     except MotionIKError as exc:
         raise MotionIKError(f"move_relative/transport: {exc}") from exc
     steps.append(MotionStep("release", 0.25, end, q, opening=1., attachment="release"))
-    return recording, steps, contact, (lower, upper)
+    return recording, steps, contact, half_extents
 
 
 _CRUISE_RAMP = 0.25
@@ -321,15 +321,18 @@ def _segments(previous, end, start_tool, target, ticks, rate, *, cruise=False):
 def compile_trajectory(
     plan, scene, model: BaxterKinematics, *, sample_hz=30, command=None, profile=None,
     initial_positions_rad=None, initial_gripper_open=1.0, joint_speed_limit_rad_s=None,
-    check_segment=None, check_arm_segment=None, cruise=False, auto_pickup_arm=False,
+    check_segment=None, check_arm_segment=None, cruise=False, auto_pickup_arm=False, animation_only=False,
 ):
     """Return sampled joint vectors for both arms.
 
     ``check_arm_segment(arm, passive_q, start_q, end_q)`` checks candidate
-    segments while keeping the virtual tabletop checks enabled. Enable
+    segments while retaining the tool workspace guard for physical arms. Enable
     ``auto_pickup_arm`` for demo plans that can retry a held-object sequence
     with an alternate grasp for bottle drops or with the other available arm.
+    Simulated props can cross the tabletop without affecting arm checks.
     """
+    if animation_only and (check_segment is not None or check_arm_segment is not None):
+        raise ValueError("Animation-only trajectories cannot be used for hardware planning.")
     pickup_overrides = {} if auto_pickup_arm else None
     while True:
         try:
@@ -352,6 +355,8 @@ def _compile_trajectory(
         raise ValueError("Joint speed limit must be finite and positive")
     if check_segment is not None and check_arm_segment is not None:
         raise ValueError("Use one trajectory segment checker")
+    check_tool_table = check_arm_segment is not None
+    check_object_clearance = check_segment is not None
     base, objects = _scene(scene)
     default_profiles = manipulation_profiles()
     manipulation_actions = default_profiles["actions"].keys()
@@ -500,9 +505,10 @@ def _compile_trajectory(
             if kind == "move_relative":
                 if hold and hold.object_id != object_id:
                     raise ValueError(f"action {index}: {arm} arm is already holding {hold.object_id}")
-                recording, solved, contact, bounds = _relative_move(
-                    solver, previous, items[object_id], object_pose, size, _base_offset(action, base, solver),
+                recording, solved, contact, half_extents = _relative_move(
+                    solver, previous, object_pose, size, _base_offset(action, base, solver),
                     already_held=hold is not None, check_segment=segment_check, opening=grip[arm],
+                    check_object_clearance=check_object_clearance,
                 )
             elif kind in manipulation_actions:
                 if kind == "pick_up" and hold:
@@ -531,7 +537,7 @@ def _compile_trajectory(
             else:
                 recording, solved = _retarget(kind, solver, clips()[kind], previous, object_pose, size,
                                               check_segment=segment_check, opening=grip[arm],
-                                              floor_z=TOP_Z + 0.01 if check_segment is None else None)
+                                              floor_z=TOP_Z + 0.01 if check_tool_table else None)
         except MotionIKError as exc:
             raise path_error(index, action, str(exc)) from exc
         if hold and kind not in {"move_to", "tilt_wrist", "return_upright", "release"}:
@@ -553,7 +559,8 @@ def _compile_trajectory(
                                                        cruise=cruise):
                 achieved = solver.forward(q)
                 x, y, z = achieved[:3, 3]
-                if check_segment is None and X_LIMITS[0] < x < X_LIMITS[1] and Y_LIMITS[0] < y < Y_LIMITS[1] and z < TOP_Z:
+                if (check_tool_table and X_LIMITS[0] < x < X_LIMITS[1]
+                        and Y_LIMITS[0] < y < Y_LIMITS[1] and z < TOP_Z):
                     raise path_error(index, action, f"{kind}/{phase}: tool path crosses the tabletop")
                 grip[arm] = opening + fraction * (end_opening - opening)
                 if kind == "move_relative" and phase == "transport":
@@ -563,7 +570,7 @@ def _compile_trajectory(
                     moved[:3, 3] += desired[:3, 3] - contact[:3, 3]
                     if np.linalg.norm(achieved[:3, 3] - desired[:3, 3]) > solver.position_tolerance_m:
                         raise path_error(index, action, f"{kind}/{phase}: tool deviates from the object path")
-                    if not _object_above_table(moved[:3, 3], *bounds):
+                    if check_object_clearance and not _object_above_table(moved[:3, 3], half_extents):
                         raise path_error(index, action, f"{kind}/{phase}: object path crosses the tabletop")
                     objects[object_id] = moved
                     poses = {**poses, object_id: moved.tolist()}

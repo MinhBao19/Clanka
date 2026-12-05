@@ -5,7 +5,6 @@ import subprocess
 import sys
 from collections import defaultdict
 from contextlib import contextmanager
-from itertools import combinations
 from pathlib import Path
 from selectors import EVENT_READ, DefaultSelector
 from signal import SIGINT
@@ -471,9 +470,12 @@ def test_shuffle_seats_props_and_keeps_rerun_in_sync(interface, tmp_path):
             assert z - h / 2 == pytest.approx(tabletop["height_m"])
             assert tabletop["x_limits_m"][0] <= x - w / 2 <= x + w / 2 <= tabletop["x_limits_m"][1]
             assert tabletop["y_limits_m"][0] <= y - d / 2 <= y + d / 2 <= tabletop["y_limits_m"][1]
-        for first, second in combinations(objects, 2):
-            assert any(abs(first["transform"][i][3] - second["transform"][i][3])
-                       >= (first["size_m"][i] + second["size_m"][i]) / 2 for i in (0, 1))
+        glass = scene_object(shuffled, "glass_1")["transform"]
+        coaster = scene_object(shuffled, "coaster_1")["transform"]
+        initial_glass = scene_object(initial, "glass_1")["transform"]
+        initial_coaster = scene_object(initial, "coaster_1")["transform"]
+        assert [glass[i][3] - coaster[i][3] for i in (0, 1)] == pytest.approx(
+            [initial_glass[i][3] - initial_coaster[i][3] for i in (0, 1)])
         assert scene_object(shuffled, "custom")["poured_into_target_id"] is None
         previous = shuffled
 

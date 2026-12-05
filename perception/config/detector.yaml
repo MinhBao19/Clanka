@@ -1,0 +1,30 @@
+detector:
+  type: yolo_world
+
+  model: yolov8s-worldv2.pt
+
+  # Automatically use GPU if available.
+  device: auto
+
+  # Minimum detection confidence.
+  confidence: 0.25
+
+  # Non-maximum suppression threshold.
+  iou: 0.45
+
+  # AI inference resolution.
+  image_size: 768
+
+  # Object descriptions given to YOLO-World.
+  classes:
+    - soda can
+    - beverage can
+    - paper cup
+    - disposable cup
+
+  # Convert model labels into Clanka labels.
+  label_map:
+    soda can: soda_can
+    beverage can: soda_can
+    paper cup: cup
+    disposable cup: cup

@@ -1,6 +1,7 @@
 """Show measured Baxter arm positions in the stock Rerun viewer."""
 
 import argparse
+from contextlib import ExitStack
 from datetime import timedelta
 from http.client import HTTPException
 from math import isfinite
@@ -22,6 +23,7 @@ from motion.rerun_export import (
 )
 
 from .http_util import call, token
+from .perception_overlay import DEFAULT_SCENE_URL, STATUS_PATH, PerceptionOverlay, PerceptionPoller
 
 
 TIMELINE = "baxter_feedback"
@@ -55,7 +57,7 @@ def _read_feedback(agent, secret):
     return (instance, sequence), state.get("positions"), grippers
 
 
-def _configure_view(recording, model, *, layout=False):
+def _configure_view(recording, model, *, layout=False, perception=False):
     recording.send_recording_name("Baxter hardware feedback")
     recording.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True, strict=True)
     for side, names in model.joint_names_by_arm.items():
@@ -84,7 +86,10 @@ def _configure_view(recording, model, *, layout=False):
                 background=rrb.Background(kind=rrb.components.BackgroundKind.GradientDark),
             ),
             rrb.Vertical(
-                rrb.TextDocumentView(name="Feedback status", origin=f"/{STATUS}"),
+                rrb.TextDocumentView(
+                    name="Feedback status", origin="/metadata",
+                    contents=[f"/{STATUS}", f"/{STATUS_PATH}"] if perception else [f"/{STATUS}"],
+                ),
                 *(plot(f"{side.title()} arm angles (rad)", [f"/{TELEMETRY}/{side}/positions"], angle_limits)
                   for side in SIDES),
                 plot("Measured gripper opening", [f"/{TELEMETRY}/{side}/gripper_open" for side in SIDES], (0, 1)),
@@ -108,8 +113,7 @@ def _pose(model, positions, grippers):
     return angles, model.links(angles["left"], angles["right"], grippers=grippers)
 
 
-def _follow(recording, model, agent, secret):
-    started = monotonic()
+def _follow(recording, model, agent, secret, *, started, perception=None, overlay=None):
     last_frame = None
     last_sample_at = started
     last_status = None
@@ -161,6 +165,8 @@ def _follow(recording, model, agent, secret):
             recording.log(STATUS, rr.TextDocument(status), strict=True)
             print(status, flush=True)
             last_status = status
+        if perception is not None:
+            overlay.update(recording.log, perception.snapshot())
         sleep(max(0., POLL_INTERVAL - (monotonic() - now)))
 
 
@@ -169,6 +175,9 @@ def main():
     parser.add_argument("--agent-port", type=int, default=8766, help="Local port forwarded to the ROS agent")
     parser.add_argument("--rerun-port", type=int, default=9877, help="Local Rerun viewer port")
     parser.add_argument("--layout", action="store_true", help="Set the feedback dashboard as clanka's default layout")
+    parser.add_argument("--perception-url", nargs="?", const=DEFAULT_SCENE_URL,
+                        help="Overlay calibrated live workspace objects in this recording")
+    parser.add_argument("--save", help="Also save the shared robot and perception recording to an .rrd file")
     args = parser.parse_args()
     try:
         secret = token()
@@ -179,13 +188,27 @@ def main():
     with rr.RecordingStream(
         APPLICATION_ID, batcher_config=rr.ChunkBatcherConfig(flush_tick=timedelta(milliseconds=20)),
     ) as recording:
-        recording.set_sinks(rr.GrpcSink(f"rerun+http://127.0.0.1:{args.rerun_port}/proxy"))
-        _configure_view(recording, model, layout=args.layout)
-        try:
-            _follow(recording, model, f"http://127.0.0.1:{args.agent_port}", secret)
-        except KeyboardInterrupt:
-            recording.log(STATUS, rr.TextDocument("Feedback stopped."), strict=True)
-            recording.flush(timeout_sec=1)
+        sinks = [rr.GrpcSink(f"rerun+http://127.0.0.1:{args.rerun_port}/proxy")]
+        if args.save:
+            sinks.append(rr.FileSink(args.save))
+        recording.set_sinks(*sinks)
+        _configure_view(recording, model, layout=args.layout, perception=bool(args.perception_url))
+        started = monotonic()
+        with ExitStack() as stack:
+            poller = stack.enter_context(PerceptionPoller(args.perception_url)) if args.perception_url else None
+            overlay = PerceptionOverlay() if poller else None
+            try:
+                _follow(recording, model, f"http://127.0.0.1:{args.agent_port}", secret,
+                        started=started, perception=poller, overlay=overlay)
+            except KeyboardInterrupt:
+                elapsed = monotonic() - started
+                recording.set_time(TIMELINE, duration=elapsed)
+                recording.set_time(CONTROLLER_TIMELINE, duration=elapsed)
+                if overlay is not None:
+                    overlay.close(recording.log)
+                recording.log(STATUS, rr.TextDocument("Feedback stopped."), strict=True)
+            finally:
+                recording.flush(timeout_sec=1)
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ ASSETS = {
 }
 RECORDING_ROUTE = re.compile(r"/recordings/(?:(?P<id>[1-9][0-9]{0,8})/)?(?P<name>controller\.(?:rrd|rbl))")
 BACKEND_WRITES = {
-    "/api/scene": "edit", "/api/run": "run", "/api/recordings": "new_recording",
+    "/api/scene": "edit", "/api/run": "run", "/api/animate": "animate", "/api/recordings": "new_recording",
     "/api/hardware/preview": "hardware_preview", "/api/hardware/execute": "hardware_execute",
     "/api/hardware/stop": "hardware_stop",
 }
@@ -192,7 +192,8 @@ class ControllerHandler(BaseHTTPRequestHandler):
             elif payload["revision"] != controller.state["revision"]:
                 status = HTTPStatus.CONFLICT
                 response = {"error": "The scene changed. Review it and retry.", "state": controller.state}
-            elif operation in ("run", "hardware_preview", "hardware_execute") and not controller.state["simulation_running"]:
+            elif (operation in ("run", "animate", "hardware_preview", "hardware_execute")
+                  and not controller.state["simulation_running"]):
                 status = HTTPStatus.CONFLICT
                 response = {"error": "Restart the backend to run a command.", "state": controller.state}
             else:

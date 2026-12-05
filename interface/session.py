@@ -17,10 +17,7 @@ from motion.kinematics import BaxterKinematics, MotionIKError
 from motion.keyframes import manipulation_profiles
 from motion.passive import PRIMITIVES
 from motion.rerun_export import ControllerRecording
-from motion.tabletop import (
-    TOP_Z, X_LIMITS, Y_LIMITS, place_on_table, repair_tabletop_scene, shuffled_poses,
-    validate_tabletop_placement,
-)
+from motion.tabletop import TOP_Z, X_LIMITS, Y_LIMITS, place_on_table, shuffled_poses
 from motion.trajectory import compile_trajectory
 from motion.voxels import object_size_m
 from reasoning.__main__ import HERE as REASONING_DIR, MODES, plan_request
@@ -83,11 +80,6 @@ class ControllerSession:
         if demo_arm_udp and calibration is not None:
             raise ValueError("Choose either demo arm playback or calibrated hardware manipulation.")
         scene = _normalize_scene(calibration.scene(scene) if calibration else scene)
-        repaired = False
-        if calibration is None:
-            layout = repair_tabletop_scene(scene)
-            repaired = layout != scene
-            scene = layout
         self.output_dir = output_dir
         self.connect_url = connect_url
         self._backend_restartable = backend_restartable
@@ -114,8 +106,6 @@ class ControllerSession:
                 startup_message = "Scene ready. Demo arms aligned to Baxter feedback."
         elif calibration:
             self._hardware = HardwareClient(arm, self.model.joint_names_by_arm, hardware_port, calibration=calibration)
-        if repaired:
-            startup_message += " Corrected invalid tabletop placements in the saved scene."
         self._preview = None
         self._hardware_cancel = Event()
         self._hardware_worker = None
@@ -273,6 +263,7 @@ class ControllerSession:
         self.state = {
             "revision": revision,
             "running": running,
+            "animation_available": self._simulator is not None,
             "backend_running": True,
             "backend_restartable": self._backend_restartable,
             "backend_pid": os.getpid(),
@@ -358,7 +349,7 @@ class ControllerSession:
         if job.hardware:
             self._preview = _HardwarePreview(uuid4().hex, job.start_event["revision"], monotonic() + 180,
                                              job.hardware, job.event)
-        else:
+        elif self._hardware is None:
             self._arms_state = {arm: batch[-1][arm] for arm in self.model.joint_names_by_arm}
         self._pending = None
         self._set_state(job.start_event["revision"], job.final_scene, job.event)
@@ -461,32 +452,27 @@ class ControllerSession:
         else:
             raise ValueError("Choose add, move, delete, or shuffle.")
         updated = _normalize_scene({**scene, "objects": objects})
-        if self._calibration is None and operation in ("add", "move"):
+        if on_table:
             obj = next(obj for obj in updated["objects"] if obj["object_id"] == object_id)
-            if on_table:
-                obj["transform"] = place_on_table(updated, obj)
-            validate_tabletop_placement(updated, obj)
+            obj["transform"] = place_on_table(updated, obj)
         return self._publish(updated, {
             "kind": "edit", "status": "success", "message": message,
             "operation": operation, "object_id": object_id,
         })
 
-    def _plan(self, payload, scene):
+    def _plan(self, payload, scene, *, animation_only=False):
         mode, command = payload.get("mode"), payload.get("command")
         if mode not in MODES:
             raise ValueError("Choose Offline, JEV, or ChatGPT.")
         if not isinstance(command, str) or not command.strip():
             raise ValueError("Enter a command.")
         command = command.strip()
-        event = {"kind": "run", "command": command, "mode": mode, "decision": {"backend": mode}}
+        event = {"kind": "animation" if animation_only else "run", "command": command, "mode": mode,
+                 "decision": {"backend": mode}}
         try:
             plan = plan_request(scene, command, mode, decision_log=event["decision"],
                                 respect_manipulation_arm=self._demo_arm_udp,
                                 tabletop_geometry=self._calibration is None)
-            if self._calibration is None and plan["status"] == "success":
-                final_scene = plan["final_scene"]
-                for obj in final_scene["objects"]:
-                    validate_tabletop_placement(final_scene, obj)
         except ValueError as exc:
             return {**event, "status": "no_plan", "message": str(exc)}
         except RuntimeError as exc:
@@ -495,11 +481,15 @@ class ControllerSession:
         return event
 
     def run(self, payload):
-        scene = self.state["scene"]
         if self._demo_arm_udp:
             with self.recording_access:
-                return self._start_hardware(scene, {"message": "Planning Baxter arm motion."}, payload=payload)
-        event = self._plan(payload, scene)
+                return self._start_hardware(self.state["scene"], {"message": "Planning Baxter arm motion."},
+                                            payload=payload)
+        return self.animate(payload)
+
+    def animate(self, payload):
+        scene = self.state["scene"]
+        event = self._plan(payload, scene, animation_only=True)
         if event["status"] != "success":
             return self._publish(scene, event)
         plan = event["plan"]
@@ -511,9 +501,9 @@ class ControllerSession:
         event["capture_episodes"] = {frame["action_index"]: frame["episode_id"]
                                      for frame in trajectory["keyframes"] if frame.get("episode_id")}
         event["message"] = f"Simulated {len(plan['actions'])} actions."
-        if self._calibration:
+        if self._hardware is not None:
             updated = scene
-            event["message"] += " Measured scene poses were kept."
+            event["message"] += " The controller kept the scene poses for Baxter."
         return self._queue(trajectory, scene, updated, event)
 
     def hardware_preview(self, payload):

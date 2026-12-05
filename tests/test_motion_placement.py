@@ -4,8 +4,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from motion.placement import validate_placement
-from motion.tabletop import repair_tabletop_scene, validate_tabletop_placement
 from reasoning.__main__ import plan_request
 
 
@@ -15,73 +13,64 @@ def demo_scene():
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_repair_glass_saved_inside_solid_trash(demo_scene):
-    original = {obj["object_id"]: obj for obj in demo_scene["objects"]}
-    glass, trash = original["glass_1"], original["trash_1"]
-    glass.update(transform=trash["transform"], inside_target_id=trash["object_id"])
-    repaired = repair_tabletop_scene(demo_scene)
-    for obj in repaired["objects"]:
-        validate_tabletop_placement(repaired, obj)
-        if obj["object_id"] == "glass_1":
-            assert obj["inside_target_id"] is None
-            assert obj["transform"][2][3] == pytest.approx(obj["size_m"][2] / 2)
-        else:
-            assert obj == original[obj["object_id"]]
-    assert glass["inside_target_id"] == "trash_1"
-    assert repair_tabletop_scene(repaired) == repaired
-
-
-def test_repair_clears_false_relation_between_separated_props(demo_scene):
-    glass = demo_scene["objects"][0]
-    glass["inside_target_id"] = "bottle_1"
-    repaired = repair_tabletop_scene(demo_scene)
-    assert repaired["objects"][0] == {**glass, "inside_target_id": None}
-    assert repaired["objects"][1:] == demo_scene["objects"][1:]
-
-
 @pytest.mark.parametrize("destination", ["bottle", "trash"])
-def test_virtual_placement_requires_an_open_container(demo_scene, destination):
+def test_literal_inside_accepts_closed_or_solid_destinations(demo_scene, destination):
     command = f"Put the glass in the {destination}"
-    checked = plan_request(demo_scene, command, "offline", tabletop_geometry=True)
-    assert checked["status"] == "no_plan"
-    assert "no modeled opening" in checked["message"]
-    assert not checked["actions"]
+    plan = plan_request(demo_scene, command, "offline", tabletop_geometry=True)
+    assert plan["status"] == "success"
+    assert [action["action"] for action in plan["actions"]] == ["pick_up", "move_to", "release"]
+    objects = {obj["object_id"]: obj for obj in plan["final_scene"]["objects"]}
+    glass, target = objects["glass_1"], objects[f"{destination}_1"]
+    assert glass["inside_target_id"] == target["object_id"]
+    assert glass["transform"][2][3] == pytest.approx(
+        target["transform"][2][3] + (glass["size_m"][2] - target["size_m"][2]) / 2
+    )
     assert plan_request(demo_scene, command, "offline")["status"] == "success"
 
 
-def test_group_drop_allocates_distinct_bin_slots_and_lands_on_its_floor(demo_scene):
-    command = "Put the glass and bottle and can and trash into the bin"
-    plan = plan_request(demo_scene, command, "offline", tabletop_geometry=True)
+def test_literal_on_open_bin_uses_dimensions_and_xy_offset(demo_scene):
+    target = next(obj for obj in demo_scene["objects"] if obj["object_id"] == "bin_1")
+    target["placement_offset_m"] = [0.03, -0.02, 0.6]
+    plan = plan_request(demo_scene, "Put the glass on the bin", "offline", tabletop_geometry=True)
     assert plan["status"] == "success"
-    scene = plan["final_scene"]
-    objects = {obj["object_id"]: obj for obj in scene["objects"]}
-    contained = [obj for obj in scene["objects"] if obj["inside_target_id"] == "bin_1"]
-    assert len(contained) == 4
-    assert len({tuple(row[3] for row in obj["transform"][:2]) for obj in contained}) == 4
-    for obj in contained:
-        settled_bottom = obj["transform"][2][3] - obj["size_m"][2] / 2
-        assert settled_bottom == pytest.approx(0.2 / 12)
-        validate_placement(objects, obj["object_id"], "bin_1", "inside")
-    for obj in scene["objects"]:
-        validate_tabletop_placement(scene, obj)
+    glass = next(obj for obj in plan["final_scene"]["objects"] if obj["object_id"] == "glass_1")
+    assert glass["on_target_id"] == "bin_1"
+    assert [row[3] for row in glass["transform"][:3]] == pytest.approx([
+        target["transform"][0][3] + 0.03,
+        target["transform"][1][3] - 0.02,
+        target["transform"][2][3] + (target["size_m"][2] + glass["size_m"][2]) / 2,
+    ])
 
 
-def test_stack_seats_on_support_and_invalid_compound_is_atomic(demo_scene):
-    plan = plan_request(demo_scene, "Put the glass on the coffee coaster", "offline", tabletop_geometry=True)
+def test_group_drop_uses_the_declared_offsets_for_each_item(demo_scene):
+    target = next(obj for obj in demo_scene["objects"] if obj["object_id"] == "bin_1")
+    target["drop_offset_m"] = [-0.04, 0.01, 0.23]
+    target["inside_offset_m"] = [0.02, -0.03, 0.01]
+    plan = plan_request(demo_scene, "Put the glass and bottle into the bin", "offline", tabletop_geometry=True)
     assert plan["status"] == "success"
-    scene = plan["final_scene"]
-    glass = next(obj for obj in scene["objects"] if obj["object_id"] == "glass_1")
-    assert glass["on_target_id"] == "coaster_1"
-    assert glass["transform"][2][3] == pytest.approx(0.024 + 0.10 / 2)
-    validate_tabletop_placement(scene, glass)
+    center = np.asarray(target["transform"])[:3, 3]
+    for action in plan["actions"]:
+        if action["action"] == "move_to":
+            assert np.asarray(action["target_transform"])[:3, 3] == pytest.approx(center + [-0.04, 0.01, 0.23])
+    for obj in plan["final_scene"]["objects"]:
+        if obj["object_id"] in {"glass_1", "bottle_1"}:
+            assert obj["inside_target_id"] == "bin_1"
+            pose = np.asarray(obj["transform"])[:3, 3]
+            assert pose == pytest.approx(center + [0.02, -0.03, 0.01 + (obj["size_m"][2] - target["size_m"][2]) / 2])
 
-    compound = "Put the glass in the bin, then put the can in the bottle"
-    rejected = plan_request(demo_scene, compound, "offline", tabletop_geometry=True)
-    assert rejected["status"] == "no_plan"
-    assert not rejected["actions"]
+
+def test_planner_keeps_a_saved_literal_relation(demo_scene):
+    glass = demo_scene["objects"][0]
+    glass["inside_target_id"] = "bottle_1"
+    plan = plan_request(demo_scene, "Put the glass in the bottle", "offline", tabletop_geometry=True)
+    assert plan["status"] == "success"
+    assert not plan["actions"]
+    saved_glass = next(obj for obj in plan["final_scene"]["objects"] if obj["object_id"] == "glass_1")
+    assert saved_glass["inside_target_id"] == "bottle_1"
+    assert saved_glass["transform"] == glass["transform"]
 
 
-def test_virtual_placements_use_tabletop_axes_in_base_frame(demo_scene):
+def test_dimension_offsets_follow_the_destination_frame(demo_scene):
     base = np.array([[1, 0, 0, 0.1], [0, 0, -1, 0.15], [0, 1, 0, 0.03], [0, 0, 0, 1]])
     demo_scene["frame_id"] = "tilted_frame"
     demo_scene["base_from_frame"] = base.tolist()
@@ -90,9 +79,6 @@ def test_virtual_placements_use_tabletop_axes_in_base_frame(demo_scene):
 
     plan = plan_request(demo_scene, "Put the glass on the coffee coaster", "offline", tabletop_geometry=True)
     assert plan["status"] == "success"
-    scene = plan["final_scene"]
-    objects = {obj["object_id"]: obj for obj in scene["objects"]}
-    pose = base @ objects["glass_1"]["transform"]
+    glass = next(obj for obj in plan["final_scene"]["objects"] if obj["object_id"] == "glass_1")
+    pose = base @ glass["transform"]
     assert pose[2, 3] == pytest.approx(0.074)
-    validate_placement(objects, "glass_1", "coaster_1", "on", base_from_frame=base)
-    validate_tabletop_placement(scene, objects["glass_1"])

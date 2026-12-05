@@ -45,7 +45,8 @@
             <label class="sr-only" for="model">Decision model</label>
             <select id="model" name="model" required></select>
             <button id="simulate" class="primary" type="submit">Simulate</button>
-            <button id="hardware-preview" type="submit" hidden>Preview for Baxter</button>
+            <button id="animate" type="submit" formaction="/api/animate" hidden>Animate in Rerun</button>
+            <button id="hardware-preview" type="submit" formaction="/api/hardware/preview" hidden>Preview for Baxter</button>
           </div>
         </fieldset>
       </form>

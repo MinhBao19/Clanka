@@ -1,0 +1,11 @@
+camera:
+  id: baxter_head
+  backend: ros1
+  source: /cameras/head_camera/image
+  width: 640
+  height: 400
+  robot: 192.168.0.10
+  hostname: "011403P0006"
+  port: 11311
+  optical_frame_id: /head_camera
+  calibration_url: http://127.0.0.1:8004

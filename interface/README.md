@@ -40,15 +40,13 @@ Clanka Controller and Rerun. Use `--port` if the controller uses a custom port.
 
 Add an object by entering its ID, tag, and pose. Select an existing object to
 move or delete it. Leave Z blank to seat an object on the table, or enter Z
-to set its height explicitly. The controller checks the edited pose against
-the tabletop and the other props. **Shuffle** sets the props upright with
-at least 2 cm between their footprints and clears their placement and pour state.
-For the demo props it first tries positions within 3.5 cm of their stock X and Y
-coordinates. If they no longer fit there, it packs the available table space,
-preferring the center and keeping the glass and coaster on the same side where possible.
-On startup the controller repairs invalid placements in saved virtual scenes.
-For an `inside` command, it checks the modeled opening and room inside the
-destination before planning an arm motion.
+to set its height explicitly. Saved virtual props keep the poses you give them,
+including overlaps. **Shuffle** sets the props upright, varies the stock demo
+positions, and clears placement and pour state.
+
+For `Put the glass on the trash bin`, the demo places the base of the virtual
+glass at the top of the bin. Use `Put the glass in the trash bin` to put it inside.
+Both commands also work with the virtual props in the UDP demo.
 Position uses metres in the displayed scene frame. Roll, pitch, and yaw use
 degrees. JEV and ChatGPT are available when their API keys are configured.
 See the [decision model setup](../reasoning/README.md).
@@ -57,8 +55,9 @@ Try `Move the glass 2 cm left` or `Move the glass 3 cm up, then move the glass
 3 cm down`. The planner emits a `move_relative` action for each displacement.
 `Slightly` defaults to 5 cm. The simulated arm reaches for the object,
 closes its gripper, carries the object with IK, and releases it at the requested
-pose. Rerun shows the gripper and object paths. A move below the tabletop
-returns an error and leaves the scene at its starting pose.
+pose. Rerun shows the gripper and object paths. During animation, virtual
+props and the tool can pass through the tabletop or other props. The arm
+still uses inverse kinematics to reach each target.
 
 For a captured gesture, try `Reach toward the glass, then tilt left` or
 `Press right on the coffee coaster`. The five captured primitives are
@@ -97,6 +96,10 @@ another scene, `--arm left` to set the idle tool and initial view, or `--connect
 existing Rerun proxy. The controller is served on loopback.
 
 ## Play a virtual tabletop command on Baxter over UDP
+
+**Animate in Rerun** plays the command on the virtual arms and props. It keeps
+the controller's starting scene for the next Baxter command. **Simulate on
+Baxter** sends a collision-checked trajectory to the physical arms over UDP.
 
 The UDP demo uses the default virtual tabletop scene and moves either or both
 physical Baxter arms along the simulated path. Gripper actions and object motion

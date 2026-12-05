@@ -72,6 +72,7 @@ def _serve(arm, control, events, stop_reader, parent_pid):
                         result = compile_trajectory(
                             actions, scene, model,
                             initial_positions_rad=positions, initial_gripper_open=gripper,
+                            animation_only=True, auto_pickup_arm=True,
                         )
                     elif method == "prepare_demo":
                         plan, scene, snapshot = args

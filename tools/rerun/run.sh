@@ -6,5 +6,6 @@ if [[ ! -x .venv/bin/python ]]; then
     exit 1
 fi
 export PATH="$PWD/.venv/bin:$PATH"
+export PYTHONPATH="$PWD/../..${PYTHONPATH:+:$PYTHONPATH}"
 source ./graphics.sh
 exec .venv/bin/python bridge.py "$@"

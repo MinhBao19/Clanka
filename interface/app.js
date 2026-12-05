@@ -74,6 +74,7 @@ function updateControls() {
   byId("objects").disabled = busy || backendChanging || !state?.scene.objects.length;
   const hardware = state?.hardware;
   const udpDemo = hardware?.mode === "demo_arm_udp";
+  byId("animate").hidden = !udpDemo || !state.animation_available;
   const preview = udpDemo ? null : hardware?.preview;
   const simulateButton = byId("simulate");
   const simulateLabel = udpDemo ? "Simulate on Baxter" : "Simulate";
@@ -310,8 +311,7 @@ byId("run-form").addEventListener("submit", (event) => {
     byId("command").focus();
     return;
   }
-  const preview = state.hardware?.mode !== "demo_arm_udp" && event.submitter?.id === "hardware-preview";
-  const path = preview ? "/api/hardware/preview" : "/api/run";
+  const path = event.submitter?.getAttribute("formaction") ?? "/api/run";
   fetchState(path, "Planning and compiling the motion…", {
     revision: state.revision, command, mode: byId("model").value,
   });

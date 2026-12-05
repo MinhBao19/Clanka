@@ -404,17 +404,9 @@ def _relation_plan(scene: dict, goal: dict, max_steps: int | None, *, tabletop_g
     objects = {obj["object_id"]: obj for obj in scene["objects"]}
     origins = {object_id: obj.copy() for object_id, obj in objects.items()}
     relation = goal["relation"]
-    use_geometry = tabletop_geometry and relation in {"on", "inside"}
-    base = scene.get("base_from_frame")
-    if use_geometry:
-        from motion.placement import placement_transforms, validate_placement
-
-        for object_id in _goal_object_ids(goal):
-            if objects[object_id][RELATION_FIELDS[relation]] == goal["target_id"]:
-                try:
-                    validate_placement(objects, object_id, goal["target_id"], relation, base_from_frame=base)
-                except ValueError as error:
-                    return _result("no_plan", str(error), goal)
+    use_dimensions = tabletop_geometry and relation in {"on", "inside"}
+    if use_dimensions:
+        from motion.placement import placement_transforms
     held = staged = None
     settling = None
     phase = ""
@@ -444,14 +436,10 @@ def _relation_plan(scene: dict, goal: dict, max_steps: int | None, *, tabletop_g
         obj = objects[action["object_id"]]
         action_type = action["action"]
         purpose = action.get("purpose")
-        if use_geometry and action_type == "move_to":
-            try:
-                arrival, settling = placement_transforms(objects, held, action["target_id"], relation,
-                                                         base_from_frame=base)
-            except ValueError as error:
-                return _result("no_plan", str(error), goal)
+        if use_dimensions and action_type == "move_to":
+            arrival, settling = placement_transforms(objects, held, action["target_id"], relation)
             action["target_transform"] = arrival
-        if use_geometry and action_type == "release" and purpose == "drop":
+        if use_dimensions and action_type == "release" and purpose == "drop":
             action["target_transform"] = settling
         instructions.append(action)
         if action_type == "pick_up":

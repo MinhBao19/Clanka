@@ -61,9 +61,8 @@ object-targeted motions use the current object's pose and dimensions to
 position the captured motion. Press aligns the captured stroke profile to the
 object's top surface. A free-space tilt applies the recorded wrist offsets
 relative to the current wrist position. The simulator enforces joint and
-velocity limits and rejects TCP paths that cross the tabletop. These are
-simulator primitives. The source captures contain no gripper commands or
-object-contact observations.
+velocity limits. Virtual props can pass through one another and the tabletop.
+The source captures contain no gripper commands or object-contact observations.
 
 ## Directional movement
 

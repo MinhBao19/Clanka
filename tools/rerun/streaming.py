@@ -262,7 +262,7 @@ def set_sample_time(sample, sim_time):
     rr.set_time('sim_time', duration=sim_time)
 
 
-def stream(args, body_ids, initial_states, revision):
+def stream(args, body_ids, initial_states, revision, *, perception=None):
     wake = threading.Event()
     readers = [Reader(args.url, fetch_render, args.rate, wake),
                Reader(args.url, telemetry_fetcher(list(initial_states)), args.telemetry_rate, wake)]
@@ -277,6 +277,12 @@ def stream(args, body_ids, initial_states, revision):
         reader.start()
     started = last_stats = time.monotonic()
     deadline = started + args.batch_ms / 1000
+    overlay = None
+    sim_time = None
+    if perception is not None:
+        from tools.digital_twin.perception_overlay import PerceptionOverlay
+
+        overlay = PerceptionOverlay()
     try:
         while not args.duration or time.monotonic() - started < args.duration:
             wake.wait(max(0, deadline - time.monotonic()))
@@ -286,6 +292,7 @@ def stream(args, body_ids, initial_states, revision):
             render, telemetry = [r.slot.take() for r in readers]
             if render:
                 publisher.add_render(render)
+                sim_time = render.value["sim_time"]
             if telemetry:
                 publisher.add_telemetry(telemetry)
             now = time.monotonic()
@@ -293,6 +300,10 @@ def stream(args, body_ids, initial_states, revision):
                     or len(publisher.telemetry) >= args.batch_size):
                 publisher.flush()
                 deadline = time.monotonic() + args.batch_ms / 1000
+                if overlay is not None and sim_time is not None:
+                    rr.set_time("sim_time", duration=sim_time)
+                    rr.set_time("log_time", timestamp=np.datetime64(time.time_ns(), "ns"))
+                    overlay.update(rr.log, perception.snapshot())
             if now - last_stats >= args.stats_every:
                 def p95(values):
                     return float(np.percentile(list(values), 95)) if values else 0
@@ -309,3 +320,7 @@ def stream(args, body_ids, initial_states, revision):
         for reader in readers:
             reader.thread.join(timeout=2)
         publisher.flush()
+        if overlay is not None and sim_time is not None:
+            rr.set_time("sim_time", duration=sim_time)
+            rr.set_time("log_time", timestamp=np.datetime64(time.time_ns(), "ns"))
+            overlay.close(rr.log)

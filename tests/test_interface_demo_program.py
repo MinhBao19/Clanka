@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from interface.demo_program import prepare_demo
-from motion.kinematics import BaxterKinematics, MotionIKError
+from motion.kinematics import BaxterKinematics
+from motion.tabletop import TOP_Z, X_LIMITS, Y_LIMITS
 from reasoning.__main__ import plan_request
 from tools.digital_twin.core import MAX_JOINT_SPEED_RAD_S
 
@@ -52,9 +53,10 @@ def test_demo_routes_a_plan_with_both_arms_and_keeps_table_checks(demo):
     for side in ("left", "right"):
         assert any(target[f"{side}_w0"] != program.targets[0][f"{side}_w0"] for target in program.targets)
 
-    below = plan_request(scene, "Move the glass 1 cm down", "offline")
-    with pytest.raises(MotionIKError, match="crosses the tabletop"):
-        prepare_demo(below, scene, model, snapshot)
+    for sample in program.trajectory["samples"]:
+        x, y, z = np.asarray(sample["tool_pose"])[:3, 3]
+        if X_LIMITS[0] < x < X_LIMITS[1] and Y_LIMITS[0] < y < Y_LIMITS[1]:
+            assert z >= TOP_Z
 
 
 def test_bottle_grasp_can_reach_the_bin_after_pickup(demo):

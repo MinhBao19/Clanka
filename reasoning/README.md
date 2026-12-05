@@ -7,7 +7,7 @@ simulation with a fixed scene fixture.
 ## Try the demo
 
 Run from the repository root with Python 3.10 or later. The local demo uses
-NumPy and SciPy to check placements against the tabletop prop shapes.
+prop dimensions and placement offsets to position objects.
 
 ```bash
 python3 -m reasoning serve
