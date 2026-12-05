@@ -1,4 +1,6 @@
 import argparse
+from pathlib import Path
+import subprocess
 
 import numpy as np
 import requests
@@ -22,7 +24,10 @@ def send_blueprint(args, robot_names):
         )
     rr.send_blueprint(rrb.Blueprint(
         rrb.Horizontal(
-            rrb.Spatial3DView(name="RobotSim", origin="/world"),
+            rrb.Spatial3DView(
+                name="RobotSim", origin="/world",
+                background=rrb.Background(kind=rrb.components.BackgroundKind.GradientDark),
+            ),
             rrb.Vertical(
                 plot("Joint positions (rad or m)", "joints", "position", args.position_range),
                 plot("Joint velocities (rad/s or m/s)", "joints", "velocity", args.velocity_range),
@@ -263,15 +268,20 @@ def run(args):
     args.url = args.url.rstrip("/")
     api = RobotSimAPI(args.url)
     api.get("/health")
-    rr.init("clanka_native_low_latency")
+    rr.init("clanka")
+    if not args.connect and not args.save:
+        try:
+            args.connect = subprocess.check_output(
+                [Path(__file__).with_name("view.sh").resolve(), "--ensure"], text=True, timeout=45
+            ).strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"Failed to start or reuse the managed Rerun viewer: {exc}") from exc
     if args.connect and args.save:
         rr.set_sinks(rr.GrpcSink(args.connect), rr.FileSink(args.save))
     elif args.connect:
         rr.connect_grpc(args.connect)
-    elif args.save:
-        rr.save(args.save)
     else:
-        rr.spawn(memory_limit="512MiB", server_memory_limit="64MiB")
+        rr.save(args.save)
     revision = log_scene(api, args.collision)
     robot_names = [robot["name"] for robot in api.get("/robots")]
     initial_states = {name: api.get(f"/robots/{name}/state")["state"] for name in robot_names}

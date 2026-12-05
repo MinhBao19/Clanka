@@ -11,7 +11,7 @@ from scipy.spatial.transform import Rotation
 from .voxels import voxel_mesh
 
 
-APPLICATION_ID = "clanka_baxter_motion"
+APPLICATION_ID = "clanka"
 TIMELINE = "sim_time"
 BATCH_SIZE = 256
 ARM_NAMES = ("left", "right")
@@ -63,7 +63,10 @@ def _blueprint(active_arm, ranges, object_poses):
         eye_up=[0, 0, 1],
     )
     dashboard = rrb.Horizontal(
-        rrb.Spatial3DView(name="Baxter digital twin", origin="/world", eye_controls=camera),
+        rrb.Spatial3DView(
+            name="Baxter digital twin", origin="/world", eye_controls=camera,
+            background=rrb.Background(kind=rrb.components.BackgroundKind.GradientDark),
+        ),
         rrb.Vertical(
             rrb.Tabs(
                 *(plot(f"{arm.title()} arm angles (rad)", f"/telemetry/baxter/{arm}/positions", "positions")
@@ -330,8 +333,9 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
     sinks = [rr.FileSink(recording_path)]
     if connect_url:
         sinks.append(rr.GrpcSink(connect_url))
-    stream.set_sinks(*sinks, default_blueprint=view)
+    stream.set_sinks(*sinks)
     try:
+        stream.send_blueprint(view, make_active=bool(connect_url), make_default=True)
         stream.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
         stream.log(
             "metadata/trajectory",

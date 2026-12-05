@@ -2,12 +2,17 @@
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 from .kinematics import BaxterKinematics
 from .rerun_export import export_rerun
 from .trajectory import compile_trajectory
+
+
+VIEWER = Path(__file__).resolve().parents[1] / "tools" / "rerun" / "view.sh"
 
 
 def main(argv=None) -> int:
@@ -21,7 +26,9 @@ def main(argv=None) -> int:
     parser.add_argument("--keyframes", type=Path, help="use a custom action keyframe JSON file")
     parser.add_argument("--recording", type=Path, help="Rerun recording path (default: output with .rrd)")
     parser.add_argument("--blueprint", type=Path, help="Rerun blueprint path (default: output with .rbl)")
-    parser.add_argument("--connect", help="optional Rerun viewer URL, e.g. rerun+http://127.0.0.1:9876/proxy")
+    delivery = parser.add_mutually_exclusive_group()
+    delivery.add_argument("--connect", help="stream to a different Rerun proxy URL")
+    delivery.add_argument("--record-only", action="store_true", help="write offline files without a viewer")
     args = parser.parse_args(argv)
     recording = args.recording or args.output.with_suffix(".rrd")
     blueprint = args.blueprint or args.output.with_suffix(".rbl")
@@ -38,10 +45,13 @@ def main(argv=None) -> int:
         trajectory = compile_trajectory(
             plan, scene, model, sample_hz=args.sample_hz, profile=profile, command=args.command,
         )
-        export_rerun(trajectory, scene, model, recording, blueprint, args.connect)
+        connect = args.connect
+        if not args.record_only and connect is None and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+            connect = subprocess.check_output([VIEWER, "--ensure"], text=True, timeout=45).strip()
+        export_rerun(trajectory, scene, model, recording, blueprint, connect)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(trajectory, allow_nan=False, separators=(",", ":")) + "\n")
-    except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"motion: {exc}", file=sys.stderr)
         return 1
 

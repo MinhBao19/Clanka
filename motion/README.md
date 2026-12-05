@@ -14,8 +14,11 @@ python3 -m reasoning plan --mode offline \
   --command "Pour the bottle and can into the glass." > /tmp/baxter-actions.json
 python3 -m motion --actions /tmp/baxter-actions.json \
   --scene reasoning/demo_scene.json --output /tmp/baxter-trajectory.json
-./tools/rerun/view.sh /tmp/baxter-trajectory.rrd
 ```
+
+On a graphical desktop this opens or reuses the shared Rerun viewer. Use
+`--record-only` to create files without a viewer. In a mise-activated shell,
+`rerun /tmp/baxter-trajectory.rrd` sends the saved file to the same viewer.
 
 The CLI accepts the reasoning response or its `actions` array. Scene poses and
 action target poses use row-major 4×4 matrices with translation in metres. The
@@ -57,8 +60,8 @@ The `.rrd` includes a default blueprint and the CLI also exports it as `.rbl`.
 The viewer shows both Baxter arms and grippers, object poses, tool targets
 and forward kinematics, tracking error, joint angles and speeds, locks, and
 action events. The exporter sends timeline samples in column batches using
-`send_columns`. Use `--connect rerun+http://127.0.0.1:9876/proxy` to also send
-the recording and blueprint to a running Rerun viewer.
+`send_columns`. Use `--connect` with a proxy URL to direct the stream to a
+different viewer.
 
 The **Command and action timeline** shows the input command, action step, and
 motion phase as separate tracks on `sim_time`. Reasoning output includes the

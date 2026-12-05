@@ -3,3 +3,6 @@ python = "3.14.4"
 
 [env]
 _.python.venv = { path = ".venv", create = true }
+
+[wrappers]
+rerun = "{{config_root}}/tools/rerun/view.sh"

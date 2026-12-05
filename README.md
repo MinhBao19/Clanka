@@ -43,6 +43,8 @@ your shell, run `mise trust` and `mise install` from the repository root.
 The project pins Python 3.14.4 and activates the root `.venv` when you enter
 the checkout. It creates the environment if it is missing. In a shell without
 activation, use `mise exec -- python` to run the project's Python.
+Run `mise reshim` to enable the project's `rerun` wrapper, which sends
+recordings to one shared viewer.
 
 ## Clone and run Studio
 

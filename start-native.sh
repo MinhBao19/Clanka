@@ -34,42 +34,6 @@ if [[ ! -x "$native_bin" ]]; then
     exit 1
 fi
 
-export PATH="$project_dir/tools/rerun/.venv/bin:$PATH"
-source "$project_dir/tools/rerun/graphics.sh"
-python - <<'PY'
-import socket
-with socket.socket() as sock:
-    if sock.connect_ex(('127.0.0.1', 9877)) == 0:
-        raise SystemExit('Port 9877 is already in use. Close the old native viewer first.')
-PY
-viewer_pid=
-bridge_pid=
-cleanup() {
-    trap - EXIT INT TERM
-    for pid in "$bridge_pid" "$viewer_pid"; do
-        if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
-    done
-    wait 2>/dev/null || true
-}
-trap cleanup EXIT INT TERM
-"$native_bin" &
-viewer_pid=$!
-python - "$viewer_pid" <<'PY'
-import os, socket, sys, time
-deadline = time.monotonic() + 30
-while time.monotonic() < deadline:
-    try:
-        os.kill(int(sys.argv[1]), 0)
-        with socket.create_connection(('127.0.0.1', 9877), timeout=0.2):
-            break
-    except ProcessLookupError:
-        raise SystemExit('Native viewer exited before its gRPC server was ready.')
-    except OSError:
-        time.sleep(0.1)
-else:
-    raise SystemExit('Native viewer did not open port 9877 within 30 seconds.')
-PY
-"$project_dir/tools/rerun/run.sh" --url "$api_url" \
-    --connect rerun+http://127.0.0.1:9877/proxy "$@" &
-bridge_pid=$!
-wait -n "$viewer_pid" "$bridge_pid"
+export RERUN_NATIVE_BIN="$native_bin"
+viewer_url=$("$project_dir/tools/rerun/view.sh" --ensure)
+exec "$project_dir/tools/rerun/run.sh" --url "$api_url" --connect "$viewer_url" "$@"

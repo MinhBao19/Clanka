@@ -82,6 +82,7 @@ def test_rerun_writes_columnar_trajectory_and_blueprint(tmp_path):
             check=True, capture_output=True, text=True,
         ).stdout
         assert layout.count("@ScalarAxis:range") == layout.count("@ScalarAxis:zoom_lock") == 8
+        assert "@Background:kind" in layout
 
 
 def test_state_lanes_change_at_command_action_and_phase_boundaries():

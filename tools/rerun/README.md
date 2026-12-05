@@ -7,10 +7,10 @@ Install the bridge with Python 3.12+ from the repository root:
 ./start-native.sh
 ```
 
-The launcher builds `rerun/examples/rust/extend_viewer_ui` in release mode,
-starts its server on localhost:9877, and connects the optimized bridge.
-Closing either child process stops the other.
-Stop older viewers and telemetry bridges before starting it.
+The launcher builds `rerun/examples/rust/extend_viewer_ui` in release mode
+and streams the optimized bridge to the shared viewer on localhost:9877.
+The viewer stays open after the bridge stops. If the stock viewer is
+already open, close it once before launching the patched controls.
 Rust and Linux build prerequisites are described in `rerun/BUILD.md`.
 Ubuntu native builds need `build-essential`, `pkg-config`, `libudev-dev`,
 `libxkbcommon-dev`, and the other dependencies listed in that guide.
@@ -37,8 +37,8 @@ To use an existing native viewer instead:
 ./tools/rerun/run.sh --connect rerun+http://127.0.0.1:9877/proxy
 ```
 
-Without `--connect`, the bridge opens a standard Rerun Viewer; native arm
-controls require the patched custom viewer.
+Without `--connect` or `--save`, the bridge starts or reuses the shared viewer.
+Native arm controls require the patched viewer.
 
 For the regular Viewer alongside Studio, start Studio with `./start.sh` and
 run `./tools/rerun/run.sh` in another terminal. The same bridge sends grouped
@@ -50,9 +50,12 @@ For the optional physical robot connection, see the
 [Baxter digital twin guide](../digital_twin/README.md).
 
 For planned joint motion, use the [motion compiler](../../motion/README.md).
-Open its recording with `./tools/rerun/view.sh path/to/trajectory.rrd` or pass
-`--connect rerun+http://127.0.0.1:9877/proxy` to send its separate recording
-and blueprint to the native viewer.
+It streams to the same viewer by default on a graphical desktop. From a
+mise-activated shell, run `rerun path/to/trajectory.rrd` to send a saved
+recording to that viewer. Run `mise reshim` after pulling the wrapper config.
+`./tools/rerun/view.sh` is the equivalent entry point without mise.
+The live bridge and motion replays use the `clanka` application name and
+`GradientDark` for their 3D backgrounds.
 
 The repository launchers automatically use OpenGL for legacy Virtio GPU
 guests that expose VirGL without Vulkan support. On this configuration the
