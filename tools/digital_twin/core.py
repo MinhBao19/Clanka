@@ -39,6 +39,7 @@ class ArmGate:
         self.last_output = None
         self.last_tick = None
         self.session = None
+        self.arm = None
         self.fault = None
 
     def feedback(self, values, now):
@@ -52,27 +53,37 @@ class ArmGate:
                 and all(not pressed and now - at < 0.3
                         for pressed, at in self.cuff.values()))
 
-    def begin(self, session, now):
+    def begin(self, session, now, arm=None):
         with self.lock:
             if not self.allow_motion or not self.ready(now):
                 raise ValueError('Motion disabled, stale ROS feedback, fault, or cuff pressed')
+            if arm not in (None, 'left', 'right'):
+                raise ValueError('Choose left or right arm')
+            if self.session and (arm is not None or self.arm is not None):
+                raise ValueError('Another drive session is active')
             self.stop()
-            self.session, self.fault = session, None
+            self.session, self.arm, self.fault = session, arm, None
+            self.deadline = now + 0.25
 
     def stop(self):
         with self.lock:
             self.session = self.target = None
+            self.arm = None
             self.last_output = self.last_tick = None
 
     def command(self, values, session, now):
         with self.lock:
-            if not session or session != self.session or self.fault or not self.ready(now):
+            if (not session or session != self.session or self.fault or not self.ready(now)
+                    or ((self.arm is not None or self.target is not None) and now >= self.deadline)):
                 raise ValueError('Drive session invalid or robot not ready')
             checked = positions(values, self.limits)
+            if self.arm and any(not name.startswith(self.arm + '_') for name in checked):
+                raise ValueError('Command is outside the armed limb')
             if any(abs(value - self.actual[name]) > 0.25 for name, value in checked.items()):
                 raise ValueError('Target exceeds 0.25 rad from measured position; use smaller steps')
             # Partial edits preserve the other arm's current command within this session.
-            target = dict(self.target or self.actual)
+            target = dict(self.target or {n: p for n, p in self.actual.items()
+                                         if self.arm is None or n.startswith(self.arm + '_')})
             target.update(checked)
             self.target, self.deadline = target, now + 0.25
 
@@ -80,20 +91,20 @@ class ArmGate:
         with self.lock:
             if not self.session:
                 return None
-            if not self.ready(now) or (self.target is not None and now > self.deadline):
+            if not self.ready(now) or ((self.arm is not None or self.target is not None) and now >= self.deadline):
                 self.fault = 'Feedback/command watchdog, disabled robot, or cuff pressed'
                 self.stop()
                 return None
             if self.target is None:
                 return None
             previous = self.last_output or self.actual
-            if any(abs(previous[n] - self.actual[n]) > 0.2 for n in JOINTS):
+            if any(abs(previous[n] - self.actual[n]) > 0.2 for n in self.target):
                 self.fault = 'Physical tracking error exceeded 0.2 rad'
                 self.stop()
                 return None
             dt = min(0.02, max(0, now - self.last_tick)) if self.last_tick is not None else 0.02
             step = 0.2 * dt  # At most 0.2 rad/s, with no catch-up after a scheduler stall.
             output = {n: previous[n] + max(-step, min(step, self.target[n] - previous[n]))
-                      for n in JOINTS}
+                      for n in self.target}
             self.last_output, self.last_tick = output, now
             return output

@@ -3,10 +3,12 @@
 Target: Rethink Robotics Baxter, ROS 1 SDK over Ethernet, Ubuntu 16.04,
 reachable with `ssh ruser@192.168.0.10`.
 
-The ROS agent translates Baxter's ROS messages to JSON. The gateway routes
-native Rerun slider/IK/viewport arm commands to the agent, and measured arm
-positions back into RobotSim. Physical feedback is never echoed as a physical
-command. All 14 arm joints are supported; head and grippers are not mapped.
+The gateway routes native Rerun slider, IK, and viewport arm commands to the
+ROS agent and mirrors measured arm positions into RobotSim. The
+[tabletop controller](../../interface/README.md#run-a-tabletop-command-on-baxter)
+uses the same agent directly for reviewed inference commands. Native twin
+controls cover all 14 arm joints. The tabletop controller can also use the
+electric gripper on its selected arm.
 
 Motors are assumed already enabled. The agent permits commands by default and
 the gateway enters **drive** after its initial healthy connection. No movement
@@ -57,30 +59,42 @@ as simulated joint trajectories and Rerun recordings.
 
 ### ROS host
 
-The agent uses ROS's system Python: Python 2.7 on Kinetic or Python 3 on Noetic.
-It requires `rospy`, `sensor_msgs`, `baxter_core_msgs` and a ROS master connected
-to the actual robot. It does not require pip packages, `baxter_interface` or
-Rerun. Source your site's ROS/SDK setup and Baxter networking configuration;
-do not point it at the lightweight emulator. Ubuntu version alone does not
-establish that ROS is installed on the SSH host. If needed, run the agent on
-your existing SDK computer and tunnel that host instead.
+The agent uses ROS's system Python. Use Python 2.7 with Kinetic or Python 3 with
+Noetic. It requires `rospy`, `sensor_msgs`, `baxter_core_msgs`, and a ROS
+master connected to Baxter. Motion-enabled mode also requires the Baxter SDK's
+`baxter_interface` package. The limb adapter draws on Baxter-Reborn's
+`BaxterArm` and calls the SDK in position mode. The deployed agent includes
+the adapter and owns the drive lease, joint limits, and gripper acknowledgements.
 
-Required topics/parameters: `/robot_description` limits for every arm joint,
+Source your site's ROS and SDK setup, including the Baxter networking
+configuration. You can run the agent on your existing SDK computer and tunnel
+to that host.
+
+The agent reads joint limits from `/robot_description` and listens to
 `/robot/joint_states`, `/robot/state`, and
-`/robot/digital_io/{left,right}_lower_cuff/state`. `/use_sim_time` must be false.
-Readiness and cuff feedback are checked even when motors are already enabled.
+`/robot/digital_io/{left,right}_lower_cuff/state`. Set `/use_sim_time` to false.
+Motion-enabled mode opens both SDK limbs and reads
+`/robot/limb/{left,right}/endpoint_state` during SDK initialization.
+The selected electric gripper uses the `state`, `properties`, and `command`
+topics under `/robot/end_effector/<arm>_gripper/`. Readiness and cuff
+feedback are checked even when motors are already enabled.
 
-Create a shared secret once on your viewer computer. `.env.twin` is ignored:
+Create a shared secret once on your viewer computer. Run these commands from
+the repository root. Reuse your existing ignored `.env.twin` if present.
 
 ```bash
-cd ~/phys_ai_hackathon
 umask 077
-python3 -c 'import secrets; print("export BAXTER_TWIN_TOKEN=" + secrets.token_hex(32))' > .env.twin
+test -f .env.twin || python3 -c 'import secrets; print("export BAXTER_TWIN_TOKEN=" + secrets.token_hex(32))' > .env.twin
 ssh ruser@192.168.0.10 'mkdir -p ~/clanka-twin'
-scp tools/digital_twin/ros_agent.py tools/digital_twin/core.py tools/digital_twin/compat.py tools/digital_twin/http_util.py .env.twin ruser@192.168.0.10:clanka-twin/
+scp -p tools/digital_twin/{ros_agent,baxter_arm,core,compat,http_util}.py \
+  .env.twin ruser@192.168.0.10:clanka-twin/
 ```
 
 ## Run
+
+For inference commands, follow the tabletop controller guide after starting
+the SDK agent and SSH tunnel. The remaining steps start the separate native
+digital twin and gateway.
 
 **Terminal 1: robot/SDK host.** Source your existing Baxter SDK environment.
 The Kinetic setup below only loads base ROS; your workspace may also require
@@ -100,19 +114,19 @@ python ros_agent.py
 ssh -N -L 8766:127.0.0.1:8766 ruser@192.168.0.10
 ```
 
-**Terminal 3: viewer computer, gateway.** Keep RobotSim running on port 8001.
+**Terminal 3 on the viewer computer.** Run the gateway from the repository root.
+Keep RobotSim running on port 8001.
 
 ```bash
-cd ~/phys_ai_hackathon
 source .env.twin
 python3 tools/digital_twin/gateway.py
 ```
 
-**Terminal 4: viewer computer, Rerun.** Install Python dependencies once with
-`./tools/rerun/install.sh` if needed. Launch rebuilds the modified native viewer.
+**Terminal 4 on the viewer computer.** Launch the native Rerun twin from the
+repository root. Install its Python dependencies with `./tools/rerun/install.sh`
+if needed. The launcher rebuilds the modified native viewer.
 
 ```bash
-cd ~/phys_ai_hackathon
 source .env.twin
 curl --fail http://127.0.0.1:8002/twin/status
 ./start-digital-twin.sh
@@ -172,6 +186,28 @@ Both services bind to loopback. Agent/control requests require the shared
 secret; native viewer commands use the trusted local gateway. ROS networking
 between the agent and Baxter uses the existing SDK configuration.
 
+## Monitor Baxter in the stock Rerun viewer
+
+Start the ROS agent with `python ros_agent.py --follow-only` on the SDK host
+and keep the SSH tunnel on local port 8766 open as shown above. From this repo
+on the viewer computer, set `BAXTER_TWIN_TOKEN` in the shell to the same secret
+used by the agent and use a Python environment with `motion/requirements.txt`
+installed. With the stock Rerun viewer listening on port 9877, run:
+
+```bash
+python -m tools.digital_twin.rerun_follow
+```
+
+Select **Baxter hardware feedback** in Rerun. This recording contains the
+measured positions of all 14 arm joints and a 3D pose reconstructed from those
+angles. It also displays gripper opening when the agent reports it. The head
+and any gripper without feedback use their model defaults. This works alongside
+the simulator recording on Windows and Linux. The bridge reads the agent's
+state over the SSH tunnel and works without RobotSim or the twin gateway.
+Use `python -m tools.digital_twin.rerun_follow --layout` to make the feedback
+dashboard the default layout for `clanka`. The regular launch uses the
+existing viewer layout.
+
 ## JSON contract
 
 Agent endpoints use `Authorization: Bearer $BAXTER_TWIN_TOKEN`:
@@ -183,6 +219,16 @@ Agent endpoints use `Authorization: Bearer $BAXTER_TWIN_TOKEN`:
 - `POST /command` with `session` and `positions` validates and refreshes the
   250 ms command lease.
 - `POST /stop` with `{}` invalidates the session and pending targets.
+
+The [tabletop controller](../../interface/README.md#run-a-tabletop-command-on-baxter)
+uses an exclusive, single-arm lease. Start the ROS agent with
+`--electric-gripper left` or `--electric-gripper right` to expose that arm's
+electric gripper feedback. Its `/arm` request supplies `arm`, agent `instance`,
+and all measured `positions` from the preview as a start-pose precondition.
+Its `/command` requests contain positions for that arm only, and may include
+`gripper_open` (`0` or `1`). Gripper commands return an acknowledgement ID to
+match against the feedback in `/state`. End the lease with `POST /stop` and
+its `session`. The same 250 ms watchdog covers the arm and gripper.
 
 Gateway routes: `GET /twin/status`, authenticated `POST /twin/mode` with
 `{"mode":"follow"}` or `{"mode":"drive"}`, RobotSim `/api/v1/` read routes,
@@ -213,4 +259,5 @@ Hardware commissioning, ROS networking and topic-rate checks remain.
 
 Protocol references: [official JointCommand](https://github.com/RethinkRobotics/baxter_common/blob/master/baxter_core_msgs/msg/JointCommand.msg),
 [assembly state](https://github.com/RethinkRobotics/baxter_common/blob/master/baxter_core_msgs/msg/AssemblyState.msg),
-and [SDK limb implementation](https://github.com/RethinkRobotics/baxter_interface/blob/master/src/baxter_interface/limb.py).
+[SDK limb implementation](https://github.com/RethinkRobotics/baxter_interface/blob/master/src/baxter_interface/limb.py),
+and [electric gripper command and feedback](https://github.com/RethinkRobotics/baxter_interface/blob/master/src/baxter_interface/gripper.py).

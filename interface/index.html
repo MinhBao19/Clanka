@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Clanka simulation controls</title>
+  <title>Clanka controller</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
@@ -15,7 +15,7 @@
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
         <div>
           <p class="wordmark">Clanka</p>
-          <h1>Simulation controls</h1>
+          <h1>Baxter controller</h1>
         </div>
       </div>
       <button id="new-recording" type="button" disabled>New recording</button>
@@ -44,10 +44,16 @@
           <div class="command-controls">
             <label class="sr-only" for="model">Decision model</label>
             <select id="model" name="model" required></select>
-            <button class="primary" type="submit">Run command</button>
+            <button class="primary" type="submit">Simulate</button>
+            <button id="hardware-preview" type="submit" hidden>Preview for Baxter</button>
           </div>
         </fieldset>
       </form>
+      <div id="hardware-controls" hidden>
+        <p id="hardware-plan" class="muted"></p>
+        <button id="hardware-execute" type="button" hidden>Execute reviewed motion on Baxter</button>
+        <button id="hardware-stop" type="button" hidden>Stop Baxter command</button>
+      </div>
     </section>
 
     <p id="message" class="message" role="status" aria-atomic="true">Loading the controller…</p>

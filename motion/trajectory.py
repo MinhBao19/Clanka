@@ -96,7 +96,7 @@ def _anchor(kind, arm, object_pose, size):
     return anchor, frame
 
 
-def _targets(kind, model, recording, anchor, frame):
+def _targets(kind, model, recording, anchor, frame, floor_z):
     times, joint_frames = zip(*recording["frames"])
     low, high = model.limits.T
     # The exported FK frame was unverified. Derive the relative motion using
@@ -122,11 +122,12 @@ def _targets(kind, model, recording, anchor, frame):
         else:
             pose[:3, 3] += frame @ translation[index]
             pose[:3, :3] = anchor[:3, :3] @ Rotation.from_rotvec(rotation[index]).as_matrix()
-        pose[2, 3] = max(pose[2, 3], TOP_Z + 0.01)
+        if floor_z is not None:
+            pose[2, 3] = max(pose[2, 3], floor_z)
         yield (APPROACH_S if index == 0 else time - times[index - 1]), pose
 
 
-def _solve_clip(kind, solver, recording, seed, anchor, frame, targeted):
+def _solve_clip(kind, solver, recording, seed, anchor, frame, targeted, check_segment, opening):
     # Reach and wrist motions can approach from above or at an angle. A
     # simulated press keeps its approach aligned with the surface normal.
     pitches = (0, 35, -35, 60, -60) if targeted and not kind.startswith("press") else (0,)
@@ -136,8 +137,12 @@ def _solve_clip(kind, solver, recording, seed, anchor, frame, targeted):
         oriented[:3, :3] = frame @ rotation @ frame.T @ anchor[:3, :3]
         solved, previous = [], seed
         try:
-            for duration, target in _targets(kind, solver, recording, oriented, frame):
-                previous = solver.solve(target, previous)
+            floor_z = TOP_Z + 0.01 if check_segment is None else None
+            for duration, target in _targets(kind, solver, recording, oriented, frame, floor_z):
+                options = {} if check_segment is None else {
+                    "accept": lambda candidate: check_segment(previous, candidate, opening, opening),
+                }
+                previous = solver.solve(target, previous, **options)
                 solved.append(MotionStep("capture" if solved else "approach", duration, target, previous))
         except MotionIKError as exc:
             failure = exc
@@ -161,11 +166,12 @@ def _recorded_wrist(solver, recording, seed):
     return targets
 
 
-def _retarget(kind, solver, recordings, previous, object_pose, size):
+def _retarget(kind, solver, recordings, previous, object_pose, size, *, check_segment=None, opening=1.):
     anchor, frame = _anchor(kind, solver.arm, object_pose, size)
     for recording in recordings:
         try:
-            solved = _solve_clip(kind, solver, recording, previous, anchor, frame, object_pose is not None)
+            solved = _solve_clip(kind, solver, recording, previous, anchor, frame, object_pose is not None,
+                                 check_segment, opening)
         except MotionIKError as exc:
             failure = exc
         else:
@@ -260,11 +266,13 @@ def _segments(previous, end, start_tool, target, ticks, rate):
 
 def compile_trajectory(
     plan, scene, model: BaxterKinematics, *, sample_hz=30, command=None, profile=None,
-    initial_positions_rad=None, initial_gripper_open=1.0,
+    initial_positions_rad=None, initial_gripper_open=1.0, joint_speed_limit_rad_s=None, check_segment=None,
 ):
     """Return time-stamped position and velocity vectors for both arms."""
     if not isinstance(sample_hz, (int, float)) or not math.isfinite(sample_hz) or not 0 < sample_hz <= 250:
         raise ValueError("sample_hz must be in (0, 250]")
+    if joint_speed_limit_rad_s is not None and (not math.isfinite(joint_speed_limit_rad_s) or joint_speed_limit_rad_s <= 0):
+        raise ValueError("Joint speed limit must be finite and positive")
     base, objects = _scene(scene)
     default_profiles = manipulation_profiles()
     manipulation_actions = default_profiles["actions"].keys()
@@ -347,6 +355,8 @@ def compile_trajectory(
             arm = PRIMITIVES[kind][0]
         if action.get("arm", arm) != arm:
             raise ValueError(f"action {index}: {kind} uses the {arm} arm")
+        if check_segment is not None and arm != model.arm:
+            raise ValueError(f"action {index}: hardware preview requires the selected {model.arm} arm")
         if object_id is not None and (not isinstance(object_id, str) or object_id not in objects):
             raise ValueError(f"action {index}: unknown target object {object_id!r}")
         target_id = action.get("target_id")
@@ -386,12 +396,14 @@ def compile_trajectory(
                 solved = manipulation_steps(
                     profile, action, solver, previous, items[object_id]["tag"], object_pose,
                     destination, hold.tool_from_object if hold else None,
+                    check_segment=check_segment, initial_opening=grip[arm],
                 )
             elif object_pose is None and kind.startswith("tilt"):
                 recording = clips()[kind][0]
                 solved = _recorded_wrist(solver, recording, previous)
             else:
-                recording, solved = _retarget(kind, solver, clips()[kind], previous, object_pose, size)
+                recording, solved = _retarget(kind, solver, clips()[kind], previous, object_pose, size,
+                                              check_segment=check_segment, opening=grip[arm])
         except MotionIKError as exc:
             raise MotionIKError(f"action {index} {exc}") from exc
         if hold and kind not in {"move_to", "tilt_wrist", "return_upright", "release"}:
@@ -401,12 +413,17 @@ def compile_trajectory(
             opening = grip[arm]
             end_opening = opening if step.opening is None else step.opening
             mode = "recorded" if recording and step.locks else "keyframe" if step.locks else "ik"
-            minimum = np.max(1.875 * abs(end - previous) / solver.velocity_limits)
+            if check_segment is not None and not check_segment(previous, end, opening, end_opening):
+                raise MotionIKError(f"action {index} {kind}/{phase}: path failed physical workspace or contact checks")
+            velocity_limits = solver.velocity_limits
+            if joint_speed_limit_rad_s is not None:
+                velocity_limits = np.minimum(velocity_limits, joint_speed_limit_rad_s)
+            minimum = np.max(1.875 * abs(end - previous) / velocity_limits)
             ticks = max(1, math.ceil(max(duration, minimum) * sample_hz))
             for q, qdot, desired, fraction in _segments(previous, end, start_tool, target, ticks, sample_hz):
                 achieved = solver.forward(q)
                 x, y, z = achieved[:3, 3]
-                if X_LIMITS[0] < x < X_LIMITS[1] and Y_LIMITS[0] < y < Y_LIMITS[1] and z < TOP_Z:
+                if check_segment is None and X_LIMITS[0] < x < X_LIMITS[1] and Y_LIMITS[0] < y < Y_LIMITS[1] and z < TOP_Z:
                     raise MotionIKError(f"action {index} {kind}/{phase}: tool path crosses the tabletop")
                 grip[arm] = opening + fraction * (end_opening - opening)
                 if kind == "move_relative" and phase == "transport":

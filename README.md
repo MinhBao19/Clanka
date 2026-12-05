@@ -127,6 +127,10 @@ To turn a reasoning plan and a tagged scene into Baxter joint trajectories and
 an interactive Rerun replay, use the [motion compiler](motion/README.md).
 For a browser that runs tabletop commands and edits the simulated scene while
 Rerun displays the results, use the [simulation controller](interface/README.md).
+The same tabletop controller can preview and execute a reviewed plan on a
+calibrated physical Baxter. It uses the ROS agent's drive lease and the
+Baxter-Reborn SDK limb driver. Follow the
+[tabletop hardware setup](interface/README.md#run-a-tabletop-command-on-baxter).
 
 To use the patched Rerun viewer with simulation, run the following from the
 repository root:
@@ -141,10 +145,10 @@ to the native viewer on port 9877. The first native launch builds the patched
 viewer in release mode. See the [native bridge guide](tools/rerun/README.md)
 for Rust and system requirements, batched logging, and recording options.
 
-For physical Baxter synchronization, follow the
-[digital twin setup](tools/digital_twin/README.md). It covers the ROS 1 agent,
-gateway, and `./start-digital-twin.sh`. Use the documented follow-only mode
-for hardware observation without digital arm commands.
+For native Rerun sliders, IK, and viewport drags on a physical Baxter, follow
+the [digital twin setup](tools/digital_twin/README.md). It covers the ROS 1
+agent, gateway, and `./start-digital-twin.sh`. Follow-only mode mirrors measured
+arm positions into the twin.
 
 ## Pull and apply updates
 
