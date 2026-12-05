@@ -44,15 +44,13 @@
           <div class="command-controls">
             <label class="sr-only" for="model">Decision model</label>
             <select id="model" name="model" required></select>
-            <button class="primary" type="submit">Simulate</button>
+            <button id="simulate" class="primary" type="submit">Simulate</button>
             <button id="hardware-preview" type="submit" hidden>Preview for Baxter</button>
           </div>
         </fieldset>
       </form>
       <div id="hardware-controls" hidden>
         <p id="hardware-plan" class="muted"></p>
-        <p id="hardware-demo-review" class="muted" hidden>Review the full arm path in Rerun and clear the physical
-          workspace before playback. Gripper actions and object motion stay in the virtual scene.</p>
         <button id="hardware-execute" type="button" hidden>Execute reviewed motion on Baxter</button>
         <button id="hardware-stop" type="button" hidden>Stop Baxter command</button>
       </div>

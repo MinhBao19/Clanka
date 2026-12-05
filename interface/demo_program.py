@@ -5,6 +5,7 @@ from itertools import product
 import numpy as np
 
 from motion.kinematics import BaxterKinematics
+from motion.tabletop import TOP_Z, X_LIMITS, Y_LIMITS
 from motion.trajectory import compile_trajectory
 
 from .hardware import JOINT_SPEED, MAX_DURATION, PERIOD, Program
@@ -20,6 +21,7 @@ def prepare_demo(plan, scene, model, snapshot):
     names = model.joint_names_by_arm
     measured = snapshot["positions"]
     initial = {side: [measured[name] for name in joints] for side, joints in names.items()}
+    limits = {side: np.asarray([snapshot["limits"][name] for name in joints]) for side, joints in names.items()}
     checked_model = BaxterKinematics(model.arm)
 
     def collision(left, right):
@@ -29,12 +31,18 @@ def prepare_demo(plan, scene, model, snapshot):
         return None
 
     def check_segment(arm, passive, start, end):
+        lower, upper = limits[arm].T
+        if np.any(end < lower) or np.any(end > upper):
+            return False
         delta = end - start
         steps = max(2, int(np.ceil(np.max(np.abs(delta)) / 0.025)))
         for fraction in np.linspace(0., 1., steps + 1):
             active = start + delta * fraction
             left, right = (active, passive) if arm == "left" else (passive, active)
             if collision(left, right):
+                return False
+            x, y, z = checked_model.forward(active, arm=arm)[:3, 3]
+            if X_LIMITS[0] < x < X_LIMITS[1] and Y_LIMITS[0] < y < Y_LIMITS[1] and z < TOP_Z:
                 return False
         return True
 

@@ -140,14 +140,14 @@ class BaxterKinematics:
         mujoco.mj_kinematics(self._model, self._data)
         mujoco.mj_comPos(self._model, self._data)
 
-    def _tool_pose(self) -> np.ndarray:
-        return _pose_matrix(self._data.xmat[self._tcp_id], self._data.xpos[self._tcp_id])
-
-    def forward(self, positions) -> np.ndarray:
-        """Return base-from-TCP for the active arm's seven angles in radians."""
+    def forward(self, positions, *, arm=None) -> np.ndarray:
+        """Return base-from-TCP for seven angles in radians, defaulting to the active arm."""
+        arm = self.arm if arm is None else arm
         self._data.qpos[:] = self._home_qpos
-        self._update_arm(self._configuration(positions, self.arm))
-        return self._tool_pose()
+        self._data.qpos[self._qpos[arm]] = self._configuration(positions, arm)
+        mujoco.mj_kinematics(self._model, self._data)
+        tcp = self._data.body(f"{arm}_gripper_tcp")
+        return _pose_matrix(tcp.xmat, tcp.xpos)
 
     def _set_configuration(self, left_q, right_q, grippers):
         self._data.qpos[:] = self._home_qpos

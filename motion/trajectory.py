@@ -418,6 +418,7 @@ def compile_trajectory(
                     profile, action, solver, previous, items[object_id]["tag"], object_pose,
                     destination, hold.tool_from_object if hold else None,
                     check_segment=segment_check, initial_opening=grip[arm],
+                    allow_pregrasp_detour=check_arm_segment is not None,
                 )
             elif object_pose is None and kind.startswith("tilt"):
                 recording = clips()[kind][0]

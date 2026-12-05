@@ -111,7 +111,7 @@ def _wrist_sweep(keyframe, model, current, start):
 
 
 def manipulation_steps(profile, action, solver, previous, tag, source, destination, tool_from_object, *,
-                       check_segment=None, initial_opening=1.0):
+                       check_segment=None, initial_opening=1.0, allow_pregrasp_detour=False):
     kind = action["action"]
     arm = solver.arm
     grasp = (_tool_grasp(profile, arm, tag) if tool_from_object is None
@@ -119,6 +119,53 @@ def manipulation_steps(profile, action, solver, previous, tag, source, destinati
     keyframes = profile["actions"].get(kind)
     if not keyframes:
         raise ValueError(f"no keyframes for {kind}")
+
+    def solve(seed, orientation):
+        return _manipulation_steps(action, keyframes, solver, seed, source, destination, orientation,
+                                   check_segment, initial_opening)
+
+    try:
+        return solve(previous, grasp)
+    except MotionIKError as error:
+        if not allow_pregrasp_detour or kind != "pick_up":
+            raise
+        failure = error
+
+    home = solver.start_positions[arm]
+    raised = home.copy()
+    raised[1] -= 0.45
+    raised[3] += 0.45
+    outboard = raised.copy()
+    outboard[0] = -0.55 if arm == "left" else 0.55
+    waypoints = [None]
+    for waypoint in (home, raised, outboard):
+        if check_segment(previous, waypoint, initial_opening, initial_opening):
+            waypoints.append(waypoint)
+
+    # A virtual round bottle can be approached from different headings. Keep
+    # the chosen orientation through the entire grasp and record the result.
+    yaw_offsets = (0, 45, -45, 90, -90, 180) if tag == "bottle" else (0,)
+    for yaw in yaw_offsets:
+        oriented = grasp.copy()
+        oriented[:3, :3] = Rotation.from_euler("z", yaw, degrees=True).as_matrix() @ grasp[:3, :3]
+        for waypoint in waypoints:
+            if yaw == 0 and waypoint is None:
+                continue
+            seed = previous if waypoint is None else waypoint
+            try:
+                steps = solve(seed, oriented)
+            except MotionIKError:
+                continue
+            if waypoint is not None:
+                steps.insert(0, MotionStep("pregrasp_clearance", 0.8, solver.forward(waypoint), waypoint))
+            return steps
+    raise failure
+
+
+def _manipulation_steps(action, keyframes, solver, previous, source, destination, grasp, check_segment,
+                        initial_opening):
+    kind = action["action"]
+    arm = solver.arm
     wrist_start = None
     steps = []
     grip = initial_opening

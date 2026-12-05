@@ -92,8 +92,8 @@ existing Rerun proxy. The controller is served on loopback.
 ## Play a virtual tabletop command on Baxter over UDP
 
 The UDP demo uses the default virtual tabletop scene and moves either or both
-physical Baxter arms through the reviewed path. Gripper actions and object
-motion stay in the virtual scene.
+physical Baxter arms along the simulated path. Gripper actions and object motion
+stay in the virtual scene.
 
 On the controller computer, start the
 [local Kinetic SDK agent](../tools/digital_twin/README.md#local-headless-kinetic-sdk)
@@ -106,13 +106,12 @@ source .env.twin
 python -m interface --demo-arm-udp --arm right
 ```
 
-1. Enter a tabletop command and select **Preview Baxter UDP motion**. The
-   controller shows which arms will move. Review the full path in Rerun.
-2. Clear the physical workspace and keep Baxter's emergency stop accessible.
-   Select **Play reviewed arm path on Baxter** to send the reviewed targets to the
-   local agent at `127.0.0.1:5007` over UDP.
-3. Use **Stop Baxter command** to end the run. Use Baxter's physical emergency
-   stop for an immediate stop.
+Clear the physical workspace and keep Baxter's emergency stop accessible. Enter
+a tabletop command and select **Simulate on Baxter**. The controller plans and
+checks the path, then sends the arm targets directly to the local agent at
+`127.0.0.1:5007` over UDP. Follow measured arm motion in Rerun. Use **Stop Baxter
+command** to end the run or Baxter's physical emergency stop for an immediate
+stop.
 
 Use `--arm left` to change the default arm or `--hardware-agent-port` to change
 the local HTTP port for feedback and lease control. Launch with

@@ -129,10 +129,10 @@ class ControllerSession:
         with self.recording_access:
             simulator, self._simulator = self._simulator, None
             hardware_worker = self._hardware_worker
-        if hardware_worker is not None:
-            hardware_worker.join()
         if simulator is not None:
             simulator.close()
+        if hardware_worker is not None:
+            hardware_worker.join()
         self._worker.join()
         with self.recording_access:
             self._recording.close()
@@ -473,6 +473,9 @@ class ControllerSession:
 
     def run(self, payload):
         scene = self.state["scene"]
+        if self._demo_arm_udp:
+            with self.recording_access:
+                return self._start_hardware(scene, {"message": "Planning Baxter arm motion."}, payload=payload)
         event = self._plan(payload, scene)
         if event["status"] != "success":
             return self._publish(scene, event)
@@ -515,18 +518,21 @@ class ControllerSession:
             if (preview is None or payload.get("preview_id") != preview.identifier
                     or payload.get("confirmed") is not True or monotonic() >= preview.expires):
                 raise ValueError("Review and confirm a current hardware preview before moving Baxter.")
-            self._preview = None
-            self._hardware_cancel.clear()
-            revision = self.state["revision"] + 1
-            scene = self.state["scene"]
-            event = {**preview.event, "kind": "hardware", "status": "running", "message": "Driving physical Baxter.",
-                     "preview_id": preview.identifier}
-            worker = Thread(target=self._execute_hardware, args=(preview.program, revision, scene, event),
-                            name="clanka-hardware", daemon=True)
-            self._hardware_worker = worker
-            state = self._set_state(revision, scene, event, running=True)
-            worker.start()
-            return state
+            event = {**preview.event, "message": "Driving physical Baxter.", "preview_id": preview.identifier}
+            return self._start_hardware(self.state["scene"], event, program=preview.program)
+
+    def _start_hardware(self, scene, event, *, program=None, payload=None):
+        self._check_open()
+        self._preview = None
+        self._hardware_cancel.clear()
+        revision = self.state["revision"] + 1
+        event = {**event, "kind": "hardware", "status": "running"}
+        worker = Thread(target=self._execute_hardware, args=(program, revision, scene, event, payload),
+                        name="clanka-hardware", daemon=True)
+        self._hardware_worker = worker
+        state = self._set_state(revision, scene, event, running=True)
+        worker.start()
+        return state
 
     def hardware_stop(self, _payload):
         self._hardware_cancel.set()
@@ -570,10 +576,25 @@ class ControllerSession:
             self._recording.write_samples(samples, self._telemetry_model)
         return bool(samples)
 
-    def _execute_hardware(self, program, revision, scene, event):
+    def _execute_hardware(self, program, revision, scene, event, payload):
         try:
+            if payload is not None:
+                planned = self._plan(payload, scene)
+                if planned["status"] != "success":
+                    raise ValueError(planned["message"])
+                simulator = self._simulator
+                if simulator is None or self._hardware_cancel.is_set():
+                    raise RuntimeError("Hardware run cancelled.")
+                program = simulator.prepare_demo(planned["plan"], scene, self._hardware.feedback())
+                event = {**planned, **event, "message": "Driving physical Baxter."}
+                with self._stage_trajectory(program.trajectory, revision):
+                    if self._hardware_cancel.is_set():
+                        raise RuntimeError("Hardware run cancelled.")
             with self.recording_access:
                 self._check_open()
+                if self._hardware_cancel.is_set():
+                    raise RuntimeError("Hardware run cancelled.")
+                self._set_state(revision, scene, event, running=True)
                 self._last_time_s = self._timeline_time(monotonic())
                 self._recording.begin(
                     program.trajectory, scene, self._telemetry_model,

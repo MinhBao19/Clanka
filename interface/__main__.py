@@ -284,7 +284,7 @@ def main(argv=None):
     hardware_mode = parser.add_mutually_exclusive_group()
     hardware_mode.add_argument("--hardware-calibration", type=Path, help="Measured tabletop calibration JSON")
     hardware_mode.add_argument("--demo-arm-udp", action="store_true",
-                               help="Preview virtual-scene commands and play the reviewed arm path on Baxter over UDP")
+                               help="Send simulated arm poses directly to Baxter over UDP when Simulate is pressed")
     parser.add_argument("--hardware-agent-port", type=int, default=8766, help="Local Baxter ROS agent tunnel port")
     parser.add_argument("--backend", type=int, metavar="PANEL_PID", help=argparse.SUPPRESS)
     parser.add_argument(
