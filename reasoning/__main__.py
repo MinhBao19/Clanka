@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 HERE = Path(__file__).resolve().parent
-DEMO_COMMAND = "Move the glass to the coffee coaster."
+DEMO_COMMAND = "Reach toward the glass."
 MODES = ("jev", "openai", "offline")
 ENV_KEYS = {"TYPESAFE_API_KEY", "TYPESAFE_BASE_URL", "TYPESAFE_JEV_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL"}
 MAX_REQUEST_BYTES = 64 * 1024

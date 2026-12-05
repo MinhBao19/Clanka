@@ -35,10 +35,22 @@ Position uses metres in the displayed scene frame. Roll, pitch, and yaw use
 degrees. JEV and ChatGPT are available when their API keys are configured.
 See the [decision model setup](../reasoning/README.md).
 
-Try `Wave the bottle around` or `Mix the contents of the glass`. Baxter
-lifts the chosen object, performs the gesture, and returns it to its starting pose.
-Use `Move the glass 10 cm left` for a relative move along the scene axes.
-Omit the distance to move 5 cm.
+Try `Move the glass 2 cm left` or `Move the glass 3 cm up, then move the glass
+3 cm down`. The planner emits a `move_relative` action for each displacement.
+`Slightly` defaults to 5 cm. The simulated arm reaches for the object,
+closes its gripper, carries the object with IK, and releases it at the requested
+pose. Rerun shows the gripper and object paths. A move below the tabletop
+returns an error and leaves the scene at its starting pose.
+
+For a captured gesture, try `Reach toward the glass, then tilt left` or
+`Press right on the coffee coaster`. The five captured primitives are
+`reach`, `reach_left`, `tilt_right`, `tilt_left`, and `press_right`. Their
+source recordings are listed in the [motion documentation](../motion/README.md).
+
+The controller also supports placing, dropping, pouring, waving, and mixing.
+Try `Put the glass on the coffee coaster`, `Pour the can into the glass`, or
+`Mix the bottle, then move the glass 2 cm left`. These plans use the original
+pick-up, transport, wrist, gesture, and release keyframes.
 
 The app streams to the shared `clanka` Rerun viewer on a graphical desktop.
 Rerun shows the robot, object poses and dimensions, joint data, tool targets,
@@ -49,15 +61,16 @@ Each controller instance streams to one active recording. **New recording**
 finishes that `.rrd` and starts a separate file from the current scene and
 arm pose. Use the recording picker to download any recording or its
 blueprint. The files and revision history are saved in `recordings/interface/`.
-Each simulator tick sends a full telemetry sample, including unchanged joint,
-tool, and object data. Live single-sample telemetry uses Rerun's row API,
-and multi-sample telemetry uses `send_columns`. Idle samples stream every 40 ms.
+Each simulator tick records a full telemetry sample, including unchanged joint,
+tool, and object data. Idle samples are taken every 40 ms. The live stream
+groups rows for up to 65 ms, and the file writer batches them separately.
+Each tick sends the robot's named body transforms together in one Rerun chunk.
 The live plots and action timeline query the 30 seconds leading up to the cursor.
 Object and tool position trails show the five seconds leading up to the
 playback cursor. The recording preserves their full history for replay.
 
 Use `--record-only` to save files without a viewer, `--scene` to start with
-another scene, `--arm left` to use the left arm, or `--connect` to target an
+another scene, `--arm left` to set the idle tool and initial view, or `--connect` to target an
 existing Rerun proxy. The controller is served on loopback.
 
 ## Run a tabletop command on Baxter

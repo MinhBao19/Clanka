@@ -1,8 +1,10 @@
 import json
+import re
 
 import pytest
 
-from reasoning.__main__ import HERE, plan_request
+from motion.passive import PRIMITIVES
+from reasoning.__main__ import DEMO_COMMAND, HERE, plan_request
 from reasoning.offline import offline_choose
 from reasoning.planner import plan
 
@@ -80,3 +82,45 @@ def test_bulk_selection_reaches_goal_without_touching_destination(command, expec
     final = {obj["object_id"]: obj["inside_target_id"] for obj in result["final_scene"]["objects"]}
     assert {object_id for object_id, parent in final.items() if parent == "bin_1"} == expected
     assert final["bin_1"] is None
+
+
+def test_demo_loads_the_default_recorded_primitive():
+    scene = json.loads((HERE / "demo_scene.json").read_text())
+    result = plan_request(scene, DEMO_COMMAND, "offline")
+    assert result["status"] == "success"
+    assert result["actions"] == [{"action": "reach", "arm": "right", "object_id": "glass_1"}]
+
+
+def test_browser_preview_offers_captured_primitives():
+    html = (HERE / "demo.html").read_text()
+    assert all(f'["{action}",' in html for action in PRIMITIVES)
+    assert all(verb in html for verb in ("pick_up", "move_to", "tilt_wrist", "return_upright", "release", "wave_object", "mix_wrist"))
+
+
+@pytest.mark.parametrize(("preset", "command", "actions"), [
+    ("wave", "Wave the bottle around", ["pick_up", "wave_object", "move_to", "release"]),
+    ("mix", "Mix the contents of the glass", ["pick_up", "mix_wrist", "move_to", "release"]),
+    ("mixed", "Drop the trash into the bin, then reach toward the glass", ["pick_up", "move_to", "release", "reach"]),
+])
+def test_gesture_and_mixed_demo_presets(preset, command, actions):
+    html = (HERE / "demo.html").read_text()
+    scene = json.loads((HERE / "demo_scene.json").read_text())
+    assert f'<option value="{preset}">' in html
+    assert command in html
+    result = plan_request(scene, command, "offline")
+    assert [instruction["action"] for instruction in result["actions"]] == actions
+
+
+def test_bundled_directional_actions_match_offline_plans():
+    html = (HERE / "demo.html").read_text()
+    scene = json.loads((HERE / "demo_scene.json").read_text())
+    presets = re.findall(r'(\w+): \{command: "([^"]+)", actions: (\[\["move_relative"[^\n]+\])\}', html)
+    assert {"moveLeft", "moveUp"} <= {key for key, _, _ in presets}
+    for key, command, encoded in presets:
+        assert f'<option value="{key}">' in html
+        bundled = [
+            {"action": name, "arm": arm, "object_id": object_id, "offset_m": offset}
+            for name, arm, object_id, offset in json.loads(encoded)
+        ]
+        result = plan_request(scene, command, "offline")
+        assert result["actions"] == bundled

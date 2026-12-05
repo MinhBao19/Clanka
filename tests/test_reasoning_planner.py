@@ -1,9 +1,12 @@
 import copy
+import json
 
 import pytest
 
+from motion.passive import PRIMITIVES
+from reasoning.__main__ import HERE
 from reasoning.offline import offline_choose
-from reasoning.planner import DecisionError, plan
+from reasoning.planner import DecisionError, plan, validate_scene
 
 
 def transform(x, y, z):
@@ -73,18 +76,18 @@ def test_directional_moves_keep_rotation_and_use_each_objects_start(scene, comma
     assert scene == original
     assert result["goal"]["offset_m"] == pytest.approx(offset)
     assert "target_id" not in result["goal"]
-    assert [a["action"] for a in result["actions"]] == ["pick_up", "move_to", "release"] * len(sources)
-    moves = [a for a in result["actions"] if a["action"] == "move_to"]
+    moves = result["actions"]
+    assert all(a["action"] == "move_relative" for a in moves)
     assert [a["object_id"] for a in moves] == sources
     starts = {obj["object_id"]: obj["transform"] for obj in scene["objects"]}
     ends = {obj["object_id"]: obj for obj in result["final_scene"]["objects"]}
     for move in moves:
         source = move["object_id"]
         start = starts[source]
-        target = move["target_transform"]
+        target = ends[source]["transform"]
+        assert move["offset_m"] == pytest.approx(offset)
         assert [row[:3] for row in start] == [row[:3] for row in target]
         assert [row[3] for row in target[:3]] == pytest.approx([row[3] + d for row, d in zip(start, offset)])
-        assert target == ends[source]["transform"]
     assert ends["glass_1"]["on_target_id"] is None
 
 
@@ -248,3 +251,131 @@ def test_arbitrary_source_and_target_tags_do_not_gate_actions(command, relation,
     assert result["status"] == "success"
     assert result["goal"] == {"relation": relation, "object_id": "object_a", "target_id": "object_b"}
     assert result["final_scene"]["objects"][0][state_field] == "object_b"
+
+
+@pytest.fixture
+def demo_scene():
+    return json.loads((HERE / "demo_scene.json").read_text())
+
+
+def test_backend_offers_captured_and_composed_actions(demo_scene):
+    calls = []
+
+    def select(context, question, options):
+        calls.append(context["stage"])
+        if context["stage"] == "ground_intent":
+            assert set(options) == {*PRIMITIVES, "move_relative", "on", "inside", "poured_into",
+                                    "poured_onto", "wave", "mix", "unsupported"}
+            return "reach_left"
+        if context["stage"] == "ground_source_count":
+            return "count_1"
+        return next(key for key, object_id in context["candidate_objects"].items() if object_id == "glass_1")
+
+    result = plan(demo_scene, "Reach left toward the glass", select)
+    assert calls == ["ground_intent", "ground_source_count", "ground_source"]
+    assert result["actions"] == [{"action": "reach_left", "arm": "left", "object_id": "glass_1"}]
+    assert result["final_scene"] == validate_scene(demo_scene)
+
+
+@pytest.mark.parametrize("answer", ["pick_up", "object_999", None])
+def test_rejects_unoffered_decisions(demo_scene, answer):
+    with pytest.raises(DecisionError, match="not offered"):
+        plan(demo_scene, "Reach toward the glass", lambda *_: answer)
+
+
+def test_no_partial_plan_on_step_limit_or_unsupported_clause(demo_scene):
+    command = "Reach toward the glass, then tilt left"
+    limited = plan(demo_scene, command, offline_choose, max_steps=1)
+    unsupported = plan(demo_scene, "Reach toward the glass, then pick it up", offline_choose)
+    assert limited["status"] == "no_plan" and limited["actions"] == []
+    assert unsupported["status"] == "unsupported" and unsupported["actions"] == []
+
+
+def test_rejects_invalid_rotation_before_consulting_backend(demo_scene):
+    demo_scene["objects"][0]["transform"][0][0] = 2
+    with pytest.raises(ValueError, match="rigid"):
+        plan(demo_scene, "Reach", lambda *_: pytest.fail("called with invalid demo_scene"))
+
+
+def test_grounding_uses_object_ids_and_tags_without_type_allowlist():
+    pose = [[1, 0, 0, 0.5], [0, 1, 0, 0], [0, 0, 1, 0.03], [0, 0, 0, 1]]
+    scene = {"frame_id": "base", "objects": [
+        {"object_id": object_id, "tag": "widget", "transform": pose} for object_id in ("first", "second")
+    ]}
+    assert plan(scene, "Press the widget", offline_choose)["status"] == "clarification_required"
+    assert plan(scene, "Press second", offline_choose)["actions"] == [
+        {"action": "press_right", "arm": "right", "object_id": "second"},
+    ]
+
+
+def test_relative_move_projects_scene_frame_translation_and_detaches_supports(demo_scene):
+    demo_scene["frame_id"] = "camera"
+    demo_scene["base_from_frame"] = [[-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    glass, coaster, bottle = demo_scene["objects"][:3]
+    glass["transform"] = [[0, -1, 0, 0.36], [1, 0, 0, -0.18], [0, 0, 1, 0.05], [0, 0, 0, 1]]
+    glass.update(on_target_id=coaster["object_id"], poured_into_target_id=bottle["object_id"])
+    bottle["inside_target_id"] = glass["object_id"]
+    result = plan(demo_scene, "Move the glass 3 cm left, then nudge the glass 5 mm up", offline_choose)
+    assert result["status"] == "success"
+    assert result["actions"] == [
+        {"action": "move_relative", "arm": "left", "object_id": "glass_1", "offset_m": delta}
+        for delta in ([0, 0.03, 0], [0, 0, 0.005])
+    ]
+    projected = result["final_scene"]
+    assert projected["base_from_frame"] == demo_scene["base_from_frame"]
+    moved = projected["objects"][0]
+    assert [row[:3] for row in moved["transform"]] == [row[:3] for row in glass["transform"]]
+    assert [row[3] for row in moved["transform"]] == pytest.approx([0.36, -0.15, 0.055, 1])
+    assert moved["on_target_id"] is None
+    assert moved["poured_into_target_id"] == bottle["object_id"]
+    assert projected["objects"][2]["inside_target_id"] is None
+    assert projected["objects"][2]["transform"] == bottle["transform"]
+    assert glass["transform"][1][3] == -0.18 and glass["on_target_id"] == coaster["object_id"]
+
+
+def test_model_can_ground_a_relative_move_paraphrase(demo_scene):
+    def choose(context, question, options):
+        answer = {
+            "ground_intent": "move_relative", "ground_direction": "up",
+            "ground_source_count": "count_1", "ground_source": "object_1",
+        }
+        return answer[context["stage"]]
+
+    result = plan(demo_scene, "Elevate the glass by 2 cm", choose)
+    assert result["actions"] == [{"action": "move_relative", "object_id": "glass_1",
+                                  "arm": "right", "offset_m": [0, 0, 0.02]}]
+
+
+@pytest.mark.parametrize("distance", ["ten centimeters", "2", "1/2 inch", "3 km"])
+def test_model_does_not_replace_unparsed_explicit_distances_with_default(demo_scene, distance):
+    def select(context, question, options):
+        assert context["stage"] == "ground_intent"
+        return "move_relative"
+
+    result = plan(demo_scene, "Elevate the glass by " + distance, select)
+    assert result["status"] == "clarification_required" and result["actions"] == []
+
+
+def test_mixed_actions_keep_each_target_at_its_planned_pose(demo_scene):
+    command = ("Move the glass 2 cm up, then mix the glass, then place the glass on the coaster, "
+               "then shift the glass 1 cm right, then reach toward the glass.")
+    result = plan(demo_scene, command, offline_choose)
+    assert result["status"] == "success"
+    assert [step["action"] for step in result["actions"]] == [
+        "move_relative", "pick_up", "mix_wrist", "move_to", "release",
+        "pick_up", "move_to", "release", "move_relative", "reach",
+    ]
+    mix_return, placement = [a["target_transform"] for a in result["actions"] if a["action"] == "move_to"]
+    assert [row[3] for row in mix_return[:3]] == pytest.approx([0.36, -0.18, 0.07])
+    assert [row[3] for row in placement[:3]] == pytest.approx([0.64, 0.16, 0.062])
+    glass = result["final_scene"]["objects"][0]
+    assert [row[3] for row in glass["transform"][:3]] == pytest.approx([0.64, 0.15, 0.062])
+    assert glass["on_target_id"] is None
+
+
+def test_failed_later_pour_returns_no_partial_actions_or_changes(demo_scene):
+    original = copy.deepcopy(demo_scene)
+    result = plan(demo_scene, "Pour the bottle into the glass, then tilt left, then pour the bottle onto the coaster",
+                  offline_choose)
+    assert result["status"] == "no_plan" and result["actions"] == []
+    assert "final_scene" not in result and demo_scene == original

@@ -122,6 +122,18 @@
     .object.is-disposed { pointer-events: none; }
     .is-disposed .object-body { opacity: 0; }
     .is-disposed .object-label { opacity: 0; }
+    .object.targeted .object-label { fill: #19643a; font-weight: 800; }
+    .object.targeted .object-body { filter: drop-shadow(0 0 5px #498b6255); }
+    .waving .object-body { animation: wave .85s ease-in-out; }
+    .mixing .object-body { animation: mix .85s ease-in-out; }
+    @keyframes wave {
+      25% { transform: translate(-18px, -12px) rotate(-15deg); }
+      75% { transform: translate(18px, -12px) rotate(15deg); }
+    }
+    @keyframes mix {
+      25% { transform: rotate(65deg); }
+      75% { transform: rotate(-65deg); }
+    }
     .gripper { opacity: 0; transition: opacity .25s; }
     .is-held .gripper { opacity: 1; }
     .glass-liquid, .surface-liquid { opacity: 0; transition: opacity .35s ease; }
@@ -184,6 +196,7 @@
       .workspace { min-height: 185px; }
     }
     @media (prefers-reduced-motion: reduce) {
+      .waving .object-body, .mixing .object-body { animation: none; }
       .object-shape, .object-body, .gripper, .glass-liquid, .surface-liquid, .object-contents, .pour-stream { transition: none; }
     }
   </style>
@@ -213,9 +226,9 @@
             <path id="route" fill="none" stroke="#698975" stroke-width="1.6" stroke-dasharray="5 6"/>
             <g id="items"></g>
             <path id="pour-stream" class="pour-stream" fill="none" stroke="#247a98" stroke-width="4" stroke-linecap="round"/>
-            <path d="M44 395v-19m0 19h19m-22-15 3-4 3 4m12 12 4 3-4 3" fill="none" stroke="#556b5b" stroke-width="1.4"/>
-            <text x="66" y="400" class="workspace-guide">X</text>
-            <text x="40" y="371" class="workspace-guide">Y</text>
+            <path d="M73 395v-19m0 19H54m16-15 3-4 3 4m-18 12-4 3 4 3" fill="none" stroke="#556b5b" stroke-width="1.4"/>
+            <text x="38" y="400" class="workspace-guide">Y</text>
+            <text x="69" y="371" class="workspace-guide">X</text>
             <text x="703" y="432" text-anchor="end" class="workspace-guide">Top view · drag to relocate</text>
           </svg>
           <div class="scene-controls">
@@ -233,6 +246,14 @@
               <h2 id="command-heading">Command</h2>
               <label>Example
                 <select id="preset">
+                  <option value="reach">Reach toward glass</option>
+                  <option value="reachLeft">Reach with left arm</option>
+                  <option value="tiltRight">Tilt right wrist</option>
+                  <option value="tiltLeft">Tilt left wrist</option>
+                  <option value="pressRight">Press over coaster</option>
+                  <option value="moveLeft">Move glass left</option>
+                  <option value="moveUp">Move glass up</option>
+                  <option value="sequence">Reach, then tilt</option>
                   <option value="place">Glass onto coaster</option>
                   <option value="pourBottle">Bottle into glass</option>
                   <option value="pourCan">Can into glass</option>
@@ -242,11 +263,14 @@
                   <option value="binGroup">Glass, bottle, and trash into bin</option>
                   <option value="binAll">All other items into bin</option>
                   <option value="pourCoaster">Can onto coaster</option>
+                  <option value="wave">Wave bottle</option>
+                  <option value="mix">Mix glass contents</option>
+                  <option value="mixed">Drop trash, then reach</option>
                   <option value="" hidden>Custom command</option>
                 </select>
               </label>
               <label><span class="sr-only">Natural-language command</span>
-                <input id="command" type="text" required maxlength="500" value="Move the glass to the coffee coaster">
+                <input id="command" type="text" required maxlength="500" value="Reach toward the glass">
               </label>
               <div class="generate-controls">
                 <label>Decision source
@@ -259,7 +283,7 @@
                 </label>
                 <button class="primary" type="submit" id="generate">Generate plan</button>
               </div>
-              <p id="status" role="status">Bundled glass-to-coaster plan ready.</p>
+              <p id="status" role="status">Bundled reach plan ready.</p>
             </form>
           </section>
           <section class="card" aria-labelledby="plan-heading">
@@ -278,6 +302,19 @@
   <script>
     (() => {
       const examples = {
+        reach: {command: "Reach toward the glass", actions: [["reach", "right", "glass_1"]]},
+        reachLeft: {command: "Reach left toward the bottle", actions: [["reach_left", "left", "bottle_1"]]},
+        tiltRight: {command: "Tilt right", actions: [["tilt_right", "right", null]]},
+        tiltLeft: {command: "Tilt left", actions: [["tilt_left", "left", null]]},
+        pressRight: {command: "Press right on the coffee coaster", actions: [["press_right", "right", "coaster_1"]]},
+        moveLeft: {command: "Move the glass 2 cm left", actions: [["move_relative", "right", "glass_1", [0, 0.02, 0]]]},
+        moveUp: {command: "Move the glass slightly up", actions: [["move_relative", "right", "glass_1", [0, 0, 0.05]]]},
+        sequence: {command: "Reach toward the glass, then tilt right", actions: [
+          ["reach", "right", "glass_1"], ["tilt_right", "right", null],
+        ]},
+        wave:{command:"Wave the bottle around", sources:["bottle_1"], gesture:"wave_object"},
+        mix:{command:"Mix the contents of the glass", sources:["glass_1"], gesture:"mix_wrist"},
+        mixed:{command:"Drop the trash into the bin, then reach toward the glass", parts:["drop","reach"]},
         place:{command:"Move the glass to the coffee coaster", sources:["glass_1"], target:"coaster_1", relation:"on"},
         pourBottle:{command:"Pour the bottle into the glass", sources:["bottle_1"], target:"glass_1", relation:"poured_into"},
         pourCan:{command:"Pour the can into the glass", sources:["can_1"], target:"glass_1", relation:"poured_into"},
@@ -319,7 +356,10 @@
       let drag = null;
 
       function object(id) { return scene.objects.find(item => item.object_id === id); }
-      function point(matrix) { return [82 + (matrix[0][3] - .1) / .7 * 584, 68 + (.44 - matrix[1][3]) / .88 * 298]; }
+      function point(matrix) {
+        const x = matrix[0][3], y = matrix[1][3];
+        return [82 + (.44 - y) / .88 * 584, 68 + (.8 - x) / .7 * 298];
+      }
       function position(id) { return placed.get(id) || object(id)?.transform; }
       function kind(item) {
         const tag = item.tag.toLowerCase();
@@ -333,6 +373,13 @@
       function label(item) { return item.display_label || item.tag.replaceAll("_", " "); }
       function pourPreposition(step) { return step.relation === "poured_onto" ? "onto" : "into"; }
       function getAction(step) {
+        if (step.action === "move_relative") {
+          const directions = [["forward", "back"], ["left", "right"], ["up", "down"]];
+          const offsets = step.offset_m.flatMap((value, axis) => value === 0 ? [] : [
+            `${+(Math.abs(value) * 100).toPrecision(3)} cm ${directions[axis][Number(value < 0)]}`,
+          ]);
+          return "Move " + offsets.join(", ");
+        }
         const target = object(step.target_id);
         if (step.action === "move_to") {
           if (step.purpose === "return") return "Return to starting position";
@@ -344,7 +391,9 @@
           if (step.purpose === "return") return "Set down";
           return "Release";
         }
-        return {pick_up:"Pick up", release:"Release", tilt_wrist:"Tilt and pour",
+        return {reach:"Reach right", reach_left:"Reach left", tilt_right:"Tilt right", tilt_left:"Tilt left",
+          press_right:"Press right", wave_object:"Wave object", mix_wrist:"Mix with wrist",
+          pick_up:"Pick up", tilt_wrist:"Tilt and pour",
           return_upright:"Return upright"}[step.action] || step.action.replaceAll("_", " ");
       }
       function setStatus(text, failure = false) {
@@ -443,6 +492,7 @@
       }
       function drawPositions() {
         const stream = el("pour-stream");
+        const last = plan[completed - 1];
         let streamPath = "";
         for (const [id, {group, shape, body, name, liquid, spill, contentsMark, objectKind}] of elements) {
           const matrix = position(id);
@@ -467,6 +517,10 @@
             const midY = Math.min(outletY, targetY) - 12;
             streamPath = `M ${outletX} ${outletY} Q ${midX} ${midY} ${targetX} ${targetY}`;
           }
+          const targeted = last?.object_id === id;
+          group.classList.toggle("targeted", targeted);
+          group.classList.toggle("waving", targeted && last.action === "wave_object");
+          group.classList.toggle("mixing", targeted && last.action === "mix_wrist");
           group.classList.toggle("is-held", isHeld);
           group.classList.toggle("is-disposed", isDisposed);
           if (isDisposed) group.setAttribute("aria-hidden", "true");
@@ -506,7 +560,7 @@
           const ids = document.createElement("div");
           ids.className = "object-id";
           const destination = action.target_id === action.object_id ? null : action.target_id;
-          ids.textContent = [action.object_id, destination].filter(Boolean).join(" → ");
+          ids.textContent = [action.object_id, destination].filter(Boolean).join(" → ") || "Free space";
           text.append(verb, ids);
           row.append(number, text);
           return row;
@@ -529,9 +583,14 @@
         el("preset").disabled = busy;
         el("command").disabled = busy;
         const last = plan[completed - 1];
-        if (pouring) {
+        if (last?.action === "move_relative") {
+          const xyz = position(last.object_id).slice(0, 3).map(row => row[3].toFixed(3)).join(", ");
+          el("placement").textContent = getAction(last) + " · " + label(object(last.object_id)) + ` · XYZ (${xyz}) m`;
+        } else if (pouring) {
           el("placement").textContent = "Pouring " + label(object(pouring.object_id)) + " "
             + pourPreposition(pouring) + " " + label(object(pouring.target_id));
+        } else if (held && ["wave_object", "mix_wrist"].includes(last?.action)) {
+          el("placement").textContent = getAction(last) + " · " + label(object(held));
         } else if (held) {
           el("placement").textContent = "Gripper holding " + held;
         } else if (completed === plan.length && last?.purpose === "drop") {
@@ -539,7 +598,7 @@
           const description = contents.length > 1 ? contents.length + " objects" : contents[0];
           el("placement").textContent = "Gripper empty · " + description + " inside "
             + label(object(last.target_id)) + (contents.length > 1 ? " (" + contents.join(", ") + ")" : "");
-        } else if (completed === plan.length && transfers.size) {
+        } else if (completed === plan.length && last?.action === "release" && plan[completed - 3]?.action === "return_upright") {
           const transfer = [...transfers.values()].at(-1);
           const target = label(object(transfer.target_id));
           const source = transfers.size === 1 ? label(object(transfer.object_id)) : transfers.size + " sources";
@@ -547,6 +606,9 @@
         } else if (completed && completed === plan.length && last?.action === "release") {
           const xyz = position(last.object_id).slice(0, 3).map(row => row[3].toFixed(3));
           el("placement").textContent = "Gripper empty · " + last.object_id + " at " + xyz.join(", ") + " m";
+        } else if (last) {
+          const target = object(last.object_id);
+          el("placement").textContent = getAction(last) + " · " + (target ? label(target) : "Free space");
         } else {
           el("placement").textContent = "Drag objects to test a different arrangement.";
         }
@@ -566,7 +628,16 @@
       function advance() {
         const action = plan[completed];
         if (!action) return;
-        if (action.action === "pick_up") held = action.object_id;
+        if (action.action === "pick_up") {
+          held = action.object_id;
+          disposed.delete(held);
+        }
+        if (action.action === "move_relative") {
+          const pose = structuredClone(position(action.object_id));
+          action.offset_m.forEach((delta, axis) => { pose[axis][3] += delta; });
+          placed.set(action.object_id, pose);
+          disposed.delete(action.object_id);
+        }
         if (action.target_transform || action.action === "move_to") {
           const destination = action.target_transform || position(action.target_id);
           if (destination) placed.set(action.object_id, destination);
@@ -606,8 +677,8 @@
         const px = Math.max(97, Math.min(642, cursor.x));
         const py = Math.max(81, Math.min(355, cursor.y));
         const pose = object(drag.id).transform;
-        pose[0][3] = +(.1 + (px - 82) * .7 / 584).toFixed(4);
-        pose[1][3] = +(.44 - (py - 68) * .88 / 298).toFixed(4);
+        pose[0][3] = +(.8 - (py - 68) * .7 / 298).toFixed(4);
+        pose[1][3] = +(.44 - (px - 82) * .88 / 584).toFixed(4);
         drag.changed = true;
         if (!moved) {
           moved = true;
@@ -640,13 +711,31 @@
           return {status:"unsupported", actions:[],
             message:"Select a bundled example, or start the demo server to try custom commands."};
         }
-        const {target, relation} = examples[key];
+        const example = examples[key];
+        if (example.parts) {
+          const actions = example.parts.flatMap(part => bundledPlan(examples[part].command).actions);
+          return {status:"success", actions};
+        }
+        if (example.actions) {
+          const actions = example.actions.map(([action, arm, object_id, offset_m]) => {
+            const step = {action, arm, object_id};
+            if (offset_m) step.offset_m = offset_m;
+            return step;
+          });
+          return {status:"success", actions};
+        }
+        const {target, relation, gesture} = example;
         const sources = examples[key].sources ?? scene.objects
           .filter(item => item.object_id !== target)
           .map(item => item.object_id);
         const destination = object(target);
         const actions = sources.flatMap(object_id => {
           const pick = {action:"pick_up", object_id};
+          if (gesture) return [
+            pick, {action:gesture, object_id},
+            {action:"move_to", object_id, purpose:"return", target_transform:object(object_id).transform},
+            {action:"release", object_id, purpose:"return"},
+          ];
           const move = {action:"move_to", object_id, target_id:target};
           const release = {action:"release", object_id, target_id:target};
           if (relation === "on") return [
@@ -703,7 +792,7 @@
           plan = response.status === "success" && Array.isArray(response.actions) ? response.actions : [];
           el("source").textContent = source;
           const message = plan.length
-            ? mode === "preview" ? "Bundled example ready." : "Plan verified in simulation."
+            ? mode === "preview" ? "Bundled example ready." : "Motion plan ready."
             : response.message || "No actions needed.";
           setStatus(message, response.status !== "success");
         } catch (error) {

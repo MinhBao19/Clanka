@@ -49,10 +49,15 @@ recordings to one shared viewer.
 ## Clone and run Studio
 
 ```bash
-git clone https://github.com/MinhBao19/Clanka.git
+git lfs install
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/MinhBao19/Clanka.git
 cd Clanka
+git lfs pull --include='RobotSim/**,tools/desktop/**'
 ./install.sh
 ```
+
+Git LFS stores the simulator meshes and desktop icon. If you build the vendored
+Rerun viewer from source, fetch its assets with `git lfs pull --include='rerun/**'`.
 
 Run commands from the repository root, not `RobotSim/`. Installation creates
 `.env` from `.env.example` if missing, builds the application services,

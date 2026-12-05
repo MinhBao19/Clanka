@@ -15,7 +15,7 @@ DIRECTIONS = {
 }
 
 _ALIASES = {
-    "forward": r"forwards?|\+\s*x", "back": r"back(?:wards?)?|-\s*x",
+    "forward": r"forwards?|front|\+\s*x", "back": r"back(?:wards?)?|-\s*x",
     "left": r"left(?:wards?)?|\+\s*y", "right": r"right(?:wards?)?|-\s*y",
     "up": r"up(?:wards?)?|\+\s*z", "down": r"down(?:wards?)?|-\s*z",
     "forward_left": r"forwards?[- ]left", "forward_right": r"forwards?[- ]right",
@@ -31,19 +31,35 @@ _UNITS = {
 _NUMBER = r"[+\-−]?(?:\d+(?:\.\d*)?|\.\d+)"
 _UNIT = "(?:" + "|".join(_UNITS) + ")"
 _MEASURE = rf"{_NUMBER}\s*{_UNIT}\b"
-_LENGTH = re.compile(rf"(?<![\w.])({_NUMBER})\s*({_UNIT})\b", re.IGNORECASE)
+_LENGTH = re.compile(rf"(?<![\w./+\-−])({_NUMBER})\s*({_UNIT})\b", re.IGNORECASE)
+_EXPLICIT_DISTANCE = re.compile(
+    r"\bby\s+(?!(?:a\s+(?:bit|little)|slightly)\b)|"
+    r"\b(?:mm|cm|km|millimet(?:er|re)s?|centimet(?:er|re)s?|met(?:er|re)s?|"
+    r"kilomet(?:er|re)s?|inch(?:es)?|feet|foot)\b", re.IGNORECASE,
+)
 _DIRECTION = "|".join(f"(?P<{key}>{pattern})" for key, pattern in _ALIASES.items())
+_AMOUNT = rf"(?:by\s+)?{_MEASURE}|a\s+(?:bit|little)|slightly"
+_ARM_SUFFIX = re.compile(
+    r"\s+(?:with|using)\s+(?:(?:the|your|its|my)\s+)?(left|right)\s+(?:arm|hand)\b$",
+    re.IGNORECASE,
+)
 _MOVE = re.compile(
-    rf"(?:move|shift|nudge|translate)\s+(?P<source>.+?)"
-    rf"(?:\s+(?:by\s+)?{_MEASURE}|\s+(?:a\s+(?:bit|little)|slightly))?"
+    rf"(?:please\s+)?(?:move|shift|nudge|translate)\s+(?P<source>.+?)"
+    rf"(?:\s+(?:{_AMOUNT}))?"
     rf"\s+(?:(?:to|toward(?:s)?)\s+(?:the\s+)?)?(?:{_DIRECTION})"
-    rf"(?:\s+(?:by\s+)?{_MEASURE})?",
+    rf"(?:\s+(?:{_AMOUNT}))?",
     re.IGNORECASE,
 )
 
 
+def requested_arm(command):
+    match = _ARM_SUFFIX.search(command.strip().rstrip(".!? "))
+    return match[1].lower() if match else None
+
+
 def directional_move(command):
-    match = _MOVE.fullmatch(command.rstrip(".!?").strip())
+    command = _ARM_SUFFIX.sub("", command.strip().rstrip(".!? "))
+    match = _MOVE.fullmatch(command)
     if match is None:
         return None
     return match["source"], match.lastgroup
@@ -52,7 +68,7 @@ def directional_move(command):
 def distance_m(command):
     amounts = _LENGTH.findall(command)
     if not amounts:
-        return DEFAULT_DISTANCE_M
+        return None if _EXPLICIT_DISTANCE.search(command) else DEFAULT_DISTANCE_M
     if len(amounts) != 1:
         return None
     number, unit = amounts[0]

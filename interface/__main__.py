@@ -37,7 +37,7 @@ BACKEND_WRITES = {
 }
 STOPPED_STATE = {
     "revision": -1, "running": False, "backend_running": False, "backend_pid": None,
-    "simulation_running": False, "simulation_pid": None, "models": [],
+    "simulation_running": False, "simulation_pid": None, "models": [], "primitives": [], "composed_actions": [],
     "scene": {"frame_id": "", "objects": []}, "rerun": {"live": False, "recordings": []},
     "last_event": {"kind": "backend", "status": "stopped", "message": "Backend stopped."},
 }

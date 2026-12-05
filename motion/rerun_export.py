@@ -3,6 +3,7 @@
 import json
 from datetime import timedelta
 from pathlib import Path
+from time import time_ns
 from uuid import uuid4
 
 import numpy as np
@@ -17,16 +18,21 @@ from .voxels import object_size_m, voxel_mesh
 APPLICATION_ID = "clanka"
 TIMELINE = "sim_time"
 CLOCK_PATH = "telemetry/sim/clock"
+ROBOT_TRANSFORMS_PATH = "world/robot_transforms"
 BATCH_SIZE = 256
 LIVE_HISTORY_S = 30
+LIVE_FLUSH_INTERVAL = timedelta(milliseconds=65)
 ARM_NAMES = ("left", "right")
 ARM_PALETTE = [(91, 155, 241), (250, 156, 76), (85, 202, 168), (194, 129, 238),
                (239, 103, 123), (223, 203, 81), (131, 191, 87)]
-ACTION_LABELS = {"pick_up": "Pick", "move_to": "Move", "tilt_wrist": "Tilt",
-                 "return_upright": "Upright", "release": "Release", "wave_object": "Wave", "mix_wrist": "Mix"}
-PHASE_LABELS = {"pregrasp": "Prep", "hold_tilt": "Hold"}
-JOINT_MODE_COLORS = {"IK": (94, 169, 236), "Gesture": (246, 172, 67),
-                     "Keyframe": (177, 134, 227), "Hold": (124, 135, 146)}
+ACTION_LABELS = {"reach": "Reach", "reach_left": "Reach L", "tilt_right": "Tilt R",
+                 "tilt_left": "Tilt L", "press_right": "Press R", "move_relative": "Move",
+                 "pick_up": "Pick", "move_to": "Move", "tilt_wrist": "Tilt", "return_upright": "Upright",
+                 "release": "Release", "wave_object": "Wave", "mix_wrist": "Mix"}
+PHASE_LABELS = {"approach": "Prep", "capture": "Motion", "transport": "Carry",
+                "pregrasp": "Prep", "hold_tilt": "Hold"}
+JOINT_MODE_COLORS = {"IK": (94, 169, 236), "Recorded": (246, 172, 67),
+                     "Gesture": (222, 143, 84), "Keyframe": (177, 134, 227), "Hold": (124, 135, 146)}
 OBJECT_TRAILS = "world/trails/objects"
 TOOL_TRAILS = {
     "world/trails/tool_target": ("tool_target", (241, 165, 82)),
@@ -180,6 +186,24 @@ def _axes(recording, path, length=0.06, *, static=True):
 def _link_path(name):
     # This is the world/bodies namespace used by the native twin bridge.
     return f"world/bodies/{_entity_part(name)}"
+
+
+def _robot_transform_columns(link_poses):
+    names = tuple(link_poses[0])
+    poses = np.asarray([[frame[name] for name in names] for frame in link_poses]).reshape(-1, 4, 4)
+    children = [f"tf#/{_link_path(name)}" for name in names]
+    columns = rr.Transform3D.columns(
+        translation=poses[:, :3, 3], quaternion=Rotation.from_matrix(poses[:, :3, :3]).as_quat(),
+        child_frame=children * len(link_poses), parent_frame=["tf#/world/bodies"] * len(poses),
+    )
+    return len(names), columns
+
+
+def _write_robot_transforms(recording, times, transform_batch):
+    link_count, columns = transform_batch
+    sim_times = np.repeat(times, link_count)
+    log_time = rr.TimeColumn("log_time", timestamp=np.full(len(sim_times), np.datetime64(time_ns(), "ns")))
+    recording.send_columns(ROBOT_TRANSFORMS_PATH, indexes=[*_time(sim_times), log_time], columns=columns, strict=True)
 
 
 def _geometry(mj_model, geom_id):
@@ -348,8 +372,9 @@ def _controller_context(recording, controller, scene, time_s):
 
 
 def _sample_data(samples, link_poses, objects):
-    for link in link_poses[0]:
-        yield _link_path(link), [poses[link] for poses in link_poses], _transforms
+    if link_poses is not None:
+        for link in link_poses[0]:
+            yield _link_path(link), [poses[link] for poses in link_poses], _transforms
     for object_id, (_, size) in objects.items():
         yield _object_path(object_id), [sample["object_poses"][object_id] for sample in samples], _transforms
         yield _object_size_path(object_id), [size] * len(samples), _scalars
@@ -371,7 +396,8 @@ def _sample_data(samples, link_poses, objects):
 
 
 def _sample_rows(sample, link_poses, objects):
-    for path, values, write in _sample_data([sample], [link_poses], objects):
+    poses = [link_poses] if link_poses is not None else None
+    for path, values, write in _sample_data([sample], poses, objects):
         if write is _transforms:
             pose = np.asarray(values[0], dtype=np.float64)
             row = rr.Transform3D(translation=pose[:3, 3], quaternion=Rotation.from_matrix(pose[:3, :3]).as_quat())
@@ -389,7 +415,8 @@ def _log_rows(recording, time_s, rows):
 def _sample_batch(recording, samples, link_poses, objects, *, live=False):
     times = [sample["time_s"] for sample in samples]
     if live and len(samples) == 1:
-        _log_rows(recording, times[0], _sample_rows(samples[0], link_poses[0], objects))
+        poses = link_poses[0] if link_poses is not None else None
+        _log_rows(recording, times[0], _sample_rows(samples[0], poses, objects))
     else:
         indexes = _time(times)
         for path, values, write in _sample_data(samples, link_poses, objects):
@@ -439,8 +466,10 @@ def _joint_marker_frame(sample, poses, arm, anchors, active_arm):
     for (name, body, anchor), angle in zip(anchors, sample[arm]["positions_rad"]):
         pose = poses[body]
         positions.append(tuple(pose[:3, :3] @ anchor + pose[:3, 3] + callout))
-        if arm != active_arm or sample["action_index"] < 0:
+        if arm != sample.get("active_arm", active_arm) or sample["action_index"] < 0:
             mode = "Hold"
+        elif sample.get("control_mode") == "recorded":
+            mode = "Recorded" if name in sample["locked_joints_rad"] else "Hold"
         elif name not in sample["locked_joints_rad"]:
             mode = "IK"
         elif sample["action"] in ("wave_object", "mix_wrist"):
@@ -506,7 +535,7 @@ class _ControllerOutput:
             try:
                 self.live = rr.RecordingStream(
                     APPLICATION_ID, recording_id=recording_id,
-                    batcher_config=rr.ChunkBatcherConfig(flush_tick=timedelta(milliseconds=20)),
+                    batcher_config=rr.ChunkBatcherConfig(flush_tick=LIVE_FLUSH_INTERVAL),
                 )
                 self.live.set_sinks(rr.GrpcSink(connect_url))
             except BaseException:
@@ -536,16 +565,15 @@ class _ControllerOutput:
             stream.send_recording_name(name)
 
     def flush(self, *, timeout_sec):
-        if self.live is not None:
-            self.live.flush(timeout_sec=timeout_sec)
+        # File snapshots must be durable even if the viewer is busy or disconnected.
         self.archive.flush(timeout_sec=timeout_sec)
 
     def disconnect(self):
         try:
+            self.archive.disconnect()
+        finally:
             if self.live is not None:
                 self.live.disconnect()
-        finally:
-            self.archive.disconnect()
 
 
 def _static_recording(stream, trajectory, *, controller=False, show_table=True):
@@ -668,7 +696,7 @@ def _write_trails(stream, samples, positions):
         if strips:
             object_rows.append((time_s, strips))
         for path, (field, _) in TOOL_TRAILS.items():
-            segment = _trail_segment(positions, (path, None), sample[field])
+            segment = _trail_segment(positions, (path, sample.get("active_arm")), sample[field])
             if segment is not None:
                 tool_rows[path].append((time_s, [(None, segment)]))
 
@@ -713,6 +741,7 @@ class ControllerRecording:
         self._active_arm = None
         self._last_sample = None
         self._idle_rows = None
+        self._idle_transforms = None
         self._locked_names = set()
         self._link_configuration = None
         self._last_link_poses = {}
@@ -773,7 +802,8 @@ class ControllerRecording:
 
     def _write_batch(self, samples, model):
         links = [self._link_poses(sample, model) for sample in samples]
-        _sample_batch(self._stream, samples, links, self._objects, live=True)
+        _write_robot_transforms(self._stream, [sample["time_s"] for sample in samples], _robot_transform_columns(links))
+        _sample_batch(self._stream, samples, None, self._objects, live=True)
         self._locked_names = _joint_locks(self._stream, samples, self._locked_names)
         _joint_markers(self._stream, samples, links, self._joint_anchors, self._active_arm, live=True)
         _write_trails(self._stream, samples, self._trail_positions)
@@ -797,10 +827,12 @@ class ControllerRecording:
             for arm in ARM_NAMES:
                 sample[arm] = {**sample[arm], "velocities_rad_s": [0.] * len(sample[arm]["positions_rad"])}
             poses = self._link_poses(sample, model)
-            self._idle_rows = [(path, row) for path, row in _sample_rows(sample, poses, self._objects)
+            self._idle_transforms = _robot_transform_columns([poses])
+            self._idle_rows = [(path, row) for path, row in _sample_rows(sample, None, self._objects)
                                if path != CLOCK_PATH]
             self._idle_rows.extend(_joint_marker_rows(sample, poses, self._joint_anchors, self._active_arm))
             self._locked_names = _joint_locks(self._stream, [sample], self._locked_names)
+        _write_robot_transforms(self._stream, [time_s], self._idle_transforms)
         _log_rows(self._stream, time_s, self._idle_rows)
         self._stream.log(CLOCK_PATH, rr.Scalars(time_s), strict=True)
 
@@ -848,6 +880,7 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
 
     stream = _open_recording(recording_path, blueprint_path, connect_url)
     try:
+        stream.send_recording_name(APPLICATION_ID)
         styles = _object_styles(trajectory, scene)
         view = _blueprint(trajectory["active_arm"], _fixed_ranges(samples, model, styles), samples[0]["object_poses"])
         view.save(APPLICATION_ID, blueprint_path)

@@ -11,6 +11,9 @@ from threading import Lock, Thread
 from time import sleep
 
 
+STOP_TIMEOUT_S = 4
+
+
 def die_with_parent(parent_pid, signum):
     if sys.platform != "linux":
         return
@@ -26,6 +29,8 @@ def watch_panel(parent_pid):
         while os.getppid() == parent_pid:
             sleep(0.25)
         os.kill(os.getpid(), signal.SIGTERM)
+        sleep(STOP_TIMEOUT_S)
+        os._exit(1)
 
     Thread(target=watch, name="clanka-panel-watch", daemon=True).start()
 
@@ -87,7 +92,7 @@ class BackendProcess:
         except ProcessLookupError:
             pass
         try:
-            process.wait(timeout=4)
+            process.wait(timeout=STOP_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(process.pid, signal.SIGKILL)

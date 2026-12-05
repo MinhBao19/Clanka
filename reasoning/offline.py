@@ -4,6 +4,14 @@ import re
 
 from .directions import directional_move
 
+COMMAND = re.compile(
+    r"^(reach|tilt|press)(?=[\s_]|$)[\s_]*(.*)$", re.IGNORECASE,
+)
+LIMB = re.compile(
+    r"^(?:with (?:the |your )?)?(?:(?:the |your )?wrist (?:to the )?)?"
+    r"(?P<side>left|right)(?: (?:arm|wrist|hand))?(?=\s|$)\s*", re.IGNORECASE,
+)
+TARGET_PREFIX = re.compile(r"^(?:towards?|for|to|at|near|over|on)\s+", re.IGNORECASE)
 COMMANDS = (
     ("poured_into", re.compile(
         r"(?:pour|empty)\s+(?:the contents of\s+|from\s+)?(.+?)\s+(?:into|in)\s+(.+)",
@@ -75,7 +83,7 @@ def _parse_command(command: str) -> tuple[str, str, tuple[str, ...]] | None:
     command = re.sub(r"^please\s+", "", command.strip(), flags=re.IGNORECASE)
     if movement := directional_move(command):
         source, direction = movement
-        return "translate", source, (direction,)
+        return "move_relative", source, (direction,)
     for relation, pattern in COMMANDS:
         if match := pattern.fullmatch(command):
             source, target = match.groups()
@@ -89,7 +97,18 @@ def _parse_command(command: str) -> tuple[str, str, tuple[str, ...]] | None:
     for relation, pattern in GESTURE_COMMANDS:
         if match := pattern.fullmatch(command):
             return relation, match[1], ()
-    return None
+    match = COMMAND.fullmatch(command)
+    if match is None:
+        return None
+    verb, phrase = match[1].lower(), match[2]
+    side = LIMB.match(phrase)
+    if side:
+        phrase = phrase[side.end():]
+    arm = side["side"].lower() if side else "right"
+    if verb == "press" and arm == "left":
+        return None
+    primitive = "reach" if verb == "reach" and arm == "right" else f"{verb}_{arm}"
+    return primitive, TARGET_PREFIX.sub("", phrase), ()
 
 
 def _group_description(source: str) -> tuple[tuple[str, ...], str | None] | None:
@@ -147,11 +166,13 @@ def offline_choose(context: dict, question: str, options: dict[str, str]) -> str
     if stage == "ground_intent":
         return relation if relation in options else "unsupported"
     if stage == "ground_direction":
-        return target[0] if relation == "translate" and target[0] in options else "clarify"
+        return target[0] if relation == "move_relative" and target[0] in options else "clarify"
 
     scene_objects = context["scene"]["objects"]
     group = _group_description(source)
     if stage == "ground_source_count":
+        if not source:
+            return "none" if "none" in options else "clarify"
         if group is None:
             count = f"count_{len(_source_references(source, scene_objects))}"
         else:
