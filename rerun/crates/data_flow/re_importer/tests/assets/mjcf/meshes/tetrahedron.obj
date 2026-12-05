@@ -1,8 +1,3 @@
-v 0 0 0
-v 0.05 0 0
-v 0 0.05 0
-v 0 0 0.05
-f 1 3 2
-f 1 2 4
-f 1 4 3
-f 2 3 4
+version https://git-lfs.github.com/spec/v1
+oid sha256:c3a342035b5f4943402cc13c1d9bd00b6daff81eeda1b4e63fa6fdc58ad289a1
+size 73
