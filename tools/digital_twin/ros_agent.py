@@ -53,6 +53,25 @@ class ElectricGripper(object):
                     released=state.gripping == state.STATE_FALSE,
                     command=state.command_sender)
 
+    def issues(self, now):
+        state, properties = self.state, self.properties
+        if state is None or now - self.received >= 0.3:
+            return ['End-effector state is missing or stale']
+        if properties is None:
+            return ['End-effector properties are missing']
+        if properties.ui_type != properties.ELECTRIC_GRIPPER:
+            return ['The end effector does not identify as an electric gripper']
+        if state.id != properties.id:
+            return ['Gripper properties and state report different device IDs']
+        if not properties.controls_position or not properties.senses_grip:
+            return ['The gripper did not report position control and grip sensing']
+        if not finite(state.position) or not 0 <= state.position <= 100:
+            return ['The gripper position is outside 0-100 percent']
+        return ['Gripper %s=%s' % (field, getattr(state, field))
+                for field, expected in (('enabled', state.STATE_TRUE), ('calibrated', state.STATE_TRUE),
+                                        ('error', state.STATE_FALSE), ('reverse', state.STATE_FALSE))
+                if getattr(state, field) != expected]
+
     def send(self, hardware_id, opening=None):
         self.sequence = self.sequence % 0x7fffffff + 1
         sender = 'clanka_' + uuid.uuid4().hex
@@ -94,19 +113,31 @@ def main():
     grippers = {}
     gripper_command = [None]
     last_joints = [None]
+    joint_rejection = [None]
 
     def joints(msg):
         try:
             with gate.lock:
                 gate.feedback({n: p for n, p in zip(msg.name, msg.position) if n in JOINTS},
                               monotonic())
+                joint_rejection[0] = None
                 sequence[0] += 1
         except ValueError as error:
+            with gate.lock:
+                joint_rejection[0] = str(error)
             rospy.logwarn_throttle(5, str(error))
 
     def assembly(msg):
         with gate.lock:
             gate.enabled = msg.enabled and msg.ready and not msg.stopped and not msg.error
+            if msg.stopped:
+                gate.assembly_inhibit = 'Baxter assembly reports an asserted emergency stop'
+            elif msg.error:
+                gate.assembly_inhibit = 'Baxter assembly reports a hardware error'
+            elif not msg.enabled:
+                gate.assembly_inhibit = 'Baxter assembly is disabled'
+            else:
+                gate.assembly_inhibit = 'Baxter assembly is not ready'
             gate.assembly_at = monotonic()
 
     def cuff(msg, side):
@@ -169,7 +200,7 @@ def main():
                     if gate.arm:
                         grip = grippers[gate.arm].feedback(now)
                         if not grip or not grip['usable']:
-                            gate.fault = 'Electric gripper feedback lost or gripper unavailable'
+                            gate.fault = '%s gripper: %s' % (gate.arm, '; '.join(grippers[gate.arm].issues(now)))
                             halt(now)
                     output = gate.output(now)
                     if output is not None:
@@ -196,7 +227,7 @@ def main():
             if arm not in ('left', 'right') or arm not in grippers or body.get('instance') != instance:
                 raise ValueError('The requested Baxter instance and electric gripper are required')
             if not gate.ready(now):
-                raise ValueError('Fresh Baxter joint feedback is required')
+                raise ValueError('; '.join(gate.readiness_issues(now)))
             expected = positions(body['positions'], gate.limits, complete=True)
             if any(abs(gate.actual[name] - value) > 0.02 for name, value in expected.items()):
                 raise ValueError('Baxter moved since the preview')
@@ -260,7 +291,9 @@ def main():
                     positions=gate.actual, limits=gate.limits, ready=gate.ready(now),
                     feedback_age=now - gate.feedback_at if gate.actual else None,
                     allow_motion=gate.allow_motion, session=gate.session, fault=gate.fault,
-                    grippers={side: grip.feedback(now) for side, grip in grippers.items()})
+                    readiness_issues=gate.readiness_issues(now), last_joint_rejection=joint_rejection[0],
+                    grippers={side: grip.feedback(now) for side, grip in grippers.items()},
+                    gripper_issues={side: grip.issues(now) for side, grip in grippers.items()})
             reply(self, 200, state)
 
         def do_POST(self):

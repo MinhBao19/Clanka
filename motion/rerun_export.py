@@ -77,7 +77,7 @@ def _fixed_ranges(samples, model, object_styles):
     }
 
 
-def _blueprint(active_arm, ranges, object_poses, *, show_controller=False, show_hardware=False):
+def _blueprint(active_arm, ranges, object_poses, *, show_controller=False, show_hardware=False, show_camera=False):
     window_start = rrb.TimeRangeBoundary.cursor_relative(seconds=-LIVE_HISTORY_S)
     window_end = rrb.TimeRangeBoundary.cursor_relative()
     query = rrb.VisibleTimeRanges(timeline=TIMELINE, start=window_start, end=window_end)
@@ -113,6 +113,9 @@ def _blueprint(active_arm, ranges, object_poses, *, show_controller=False, show_
     logs = rrb.TextLogView(name="Action log", origin="/events")
     if show_controller:
         logs = rrb.Tabs(logs, rrb.TextDocumentView(name="Controller", origin="/metadata/controller"))
+    if show_camera:
+        logs = rrb.Tabs(rrb.Spatial2DView(name="Live camera", origin="/camera"),
+                        rrb.TextDocumentView(name="Camera status", origin="/metadata/camera_image"), logs)
     recent_trails = rrb.VisibleTimeRanges(
         timeline=TIMELINE,
         start=rrb.TimeRangeBoundary.cursor_relative(seconds=-5),
@@ -870,6 +873,8 @@ class ControllerRecording:
         self._idle_sample = None
         self._blueprint_path = blueprint_path
         self._live = bool(connect_url)
+        self._view_args = None
+        self._show_camera = False
         self._show_table = show_table
         self._show_hardware = not show_table if show_hardware is None else show_hardware
         self._next_time = 0.0
@@ -906,10 +911,8 @@ class ControllerRecording:
             ranges = _fixed_ranges(samples, model, styles)
             # Session axes stay fixed as motion clips and scene objects are added.
             ranges.update(position_error=(0., 0.6), orientation_error=(0., np.pi), plan=(-1.5, 64.5))
-            view = _blueprint(trajectory["active_arm"], ranges, samples[0]["object_poses"],
-                              show_controller=True, show_hardware=self._show_hardware)
-            view.save(APPLICATION_ID, self._blueprint_path)
-            stream.send_blueprint(view, make_active=self._live, make_default=True)
+            self._view_args = trajectory["active_arm"], ranges, samples[0]["object_poses"]
+            self._update_blueprint()
             stream.send_recording_name(APPLICATION_ID)
             _static_recording(stream, trajectory, controller=True, show_table=self._show_table,
                               show_hardware=self._show_hardware)
@@ -941,6 +944,29 @@ class ControllerRecording:
             for object_id in styles:
                 self._trail_positions.pop((OBJECT_TRAILS, object_id), None)
                 self._live_trails.pop((OBJECT_TRAILS, object_id), None)
+
+    def _update_blueprint(self):
+        view = _blueprint(*self._view_args, show_controller=True, show_hardware=self._show_hardware,
+                          show_camera=self._show_camera)
+        view.save(APPLICATION_ID, self._blueprint_path)
+        self._stream.send_blueprint(view, make_active=self._live, make_default=True)
+
+    def show_camera(self, enabled, time_s=0.):
+        self._show_camera = enabled
+        if self._view_args is not None:
+            if not enabled:
+                self._stream.set_time(TIMELINE, duration=np.timedelta64(round(time_s * 1e9), "ns"))
+                for path in ("world/perception", "camera", "metadata/camera_image", "metadata/perception"):
+                    self._stream.log(path, rr.Clear(recursive=True))
+            self._update_blueprint()
+
+    def write_camera(self, time_s, overlay, snapshot, jpeg, error, image_changed):
+        self._stream.set_time(TIMELINE, duration=np.timedelta64(round(time_s * 1e9), "ns"))
+        overlay.update(self._stream.log, snapshot)
+        if image_changed:
+            frame = rr.EncodedImage(contents=jpeg, media_type="image/jpeg") if jpeg else rr.Clear()
+            self._stream.log("camera/image", frame)
+            self._stream.log("metadata/camera_image", rr.TextDocument(error or "Live camera"))
 
     def _link_poses(self, sample, model):
         positions = tuple(tuple(_rendered_positions(sample, arm)) for arm in ARM_NAMES)

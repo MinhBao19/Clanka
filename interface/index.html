@@ -45,14 +45,14 @@
             <label class="sr-only" for="model">Decision model</label>
             <select id="model" name="model" required></select>
             <button id="simulate" class="primary" type="submit">Simulate</button>
-            <button id="animate" type="submit" formaction="/api/animate" hidden>Animate in Rerun</button>
-            <button id="hardware-preview" type="submit" formaction="/api/hardware/preview" hidden>Preview for Baxter</button>
+            <button id="hardware-preview" type="button" disabled>Preview</button>
           </div>
         </fieldset>
       </form>
       <div id="hardware-controls" hidden>
         <p id="hardware-plan" class="muted"></p>
-        <button id="hardware-execute" type="button" hidden>Execute reviewed motion on Baxter</button>
+        <button id="hardware-align" type="button">Copy Baxter pose to sim</button>
+        <button id="hardware-execute" type="button" hidden>Execute on Baxter</button>
         <button id="hardware-stop" type="button" hidden>Stop Baxter command</button>
       </div>
     </section>
@@ -72,6 +72,11 @@
         </div>
       </div>
       <div class="scene-content">
+        <label for="scene-source">Object source</label>
+        <select id="scene-source" disabled>
+          <option value="simulated">Simulated objects</option>
+          <option value="camera">Camera-detected objects</option>
+        </select>
         <label class="sr-only" for="objects">Scene object</label>
         <select id="objects" disabled><option>Loading objects…</option></select>
         <form id="object-form" hidden>

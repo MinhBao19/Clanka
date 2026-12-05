@@ -34,7 +34,8 @@ RECORDING_ROUTE = re.compile(r"/recordings/(?:(?P<id>[1-9][0-9]{0,8})/)?(?P<name
 BACKEND_WRITES = {
     "/api/scene": "edit", "/api/run": "run", "/api/animate": "animate", "/api/recordings": "new_recording",
     "/api/hardware/preview": "hardware_preview", "/api/hardware/execute": "hardware_execute",
-    "/api/hardware/stop": "hardware_stop",
+    "/api/hardware/stop": "hardware_stop", "/api/hardware/align": "align_simulation",
+    "/api/scene/source": "select_source",
 }
 STOPPED_STATE = {
     "revision": -1, "running": False, "backend_running": False, "backend_pid": None,
@@ -132,7 +133,7 @@ class ControllerHandler(BaseHTTPRequestHandler):
             return
         controller = self.server.controller
         if self.path == "/api/state":
-            self._send_json(HTTPStatus.OK, controller.state)
+            self._send_json(HTTPStatus.OK, controller.view_state())
         elif self.path in ASSETS:
             self._send_asset()
         elif recording := RECORDING_ROUTE.fullmatch(self.path):
@@ -285,7 +286,7 @@ def main(argv=None):
     hardware_mode = parser.add_mutually_exclusive_group()
     hardware_mode.add_argument("--hardware-calibration", type=Path, help="Measured tabletop calibration JSON")
     hardware_mode.add_argument("--demo-arm-udp", action="store_true",
-                               help="Send simulated arm poses directly to Baxter over UDP when Simulate is pressed")
+                               help="Enable explicit replay of a saved simulation on Baxter over UDP")
     parser.add_argument("--hardware-agent-port", type=int, default=8766, help="Local Baxter ROS agent tunnel port")
     parser.add_argument("--backend", type=int, metavar="PANEL_PID", help=argparse.SUPPRESS)
     parser.add_argument(

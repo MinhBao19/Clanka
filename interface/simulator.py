@@ -14,7 +14,6 @@ from time import monotonic
 from motion.kinematics import BaxterKinematics, MotionIKError
 from motion.trajectory import compile_trajectory
 
-from .demo_program import prepare_demo
 from .lifecycle import die_with_parent
 
 IDLE_INTERVAL = 0.04
@@ -68,15 +67,12 @@ def _serve(arm, control, events, stop_reader, parent_pid):
                     if playback is not None:
                         raise RuntimeError("The simulator is already playing motion.")
                     if method == "compile":
-                        actions, scene, positions, gripper = args
+                        actions, scene, positions, gripper, options = args
                         result = compile_trajectory(
                             actions, scene, model,
                             initial_positions_rad=positions, initial_gripper_open=gripper,
-                            animation_only=True, auto_pickup_arm=True,
+                            animation_only=True, **options,
                         )
-                    elif method == "prepare_demo":
-                        plan, scene, snapshot = args
-                        result = prepare_demo(plan, scene, model, snapshot)
                     elif method == "play":
                         (times,) = args
                         start = monotonic()
@@ -178,11 +174,9 @@ class SimulationProcess:
                 raise RuntimeError("The simulator process stopped before receiving the request.") from exc
             return self._response()
 
-    def compile(self, actions, scene, *, initial_positions_rad=None, initial_gripper_open=1.0) -> dict:
-        return self._request("compile", (actions, scene, initial_positions_rad, initial_gripper_open))
-
-    def prepare_demo(self, plan, scene, snapshot):
-        return self._request("prepare_demo", (plan, scene, snapshot))
+    def compile(self, actions, scene, *, initial_positions_rad=None, initial_gripper_open=1.0, **options) -> dict:
+        options.setdefault("auto_pickup_arm", True)
+        return self._request("compile", (actions, scene, initial_positions_rad, initial_gripper_open, options))
 
     def play(self, samples):
         times = tuple(float(sample["time_s"]) for sample in samples)

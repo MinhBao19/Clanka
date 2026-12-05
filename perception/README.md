@@ -117,7 +117,7 @@ python tools/distance_test.py
 
 ## Coordinate convention
 
-The current output uses the camera optical coordinate frame:
+Without an optical-to-base calibration the service reports camera optical coordinates:
 
 - X: right
 - Y: down
@@ -130,7 +130,7 @@ Physical coordinates and distances are expressed in metres. Bounding boxes remai
 - Distance estimation assumes known object heights.
 - Objects should be upright, fully visible and approximately parallel to the image plane.
 - Occlusion and object tilting can introduce significant errors.
-- Camera-relative positions are not yet transformed into Baxter's base coordinate frame.
+- With measured optical-to-base calibration or the ROS calibration service, live detections report Baxter-base positions. The controller requires these positions for a camera scene.
 - Position accuracy must be independently validated before commanding Baxter.
 - A successful depth calculation does not certify a position as safe for manipulation.
 

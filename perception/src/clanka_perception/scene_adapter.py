@@ -37,7 +37,7 @@ def metric_objects(scene, now=None):
             continue
         object_id, label = obj.get("id"), obj.get("label")
         if (not isinstance(object_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", object_id)
-                or object_id in seen or not isinstance(label, str) or label not in LABEL_MAP):
+                or object_id in seen or not isinstance(label, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", label)):
             continue
         frame = obj.get("coordinate_frame", scene.get("coordinate_frame"))
         if frame != scene.get("coordinate_frame"):
@@ -62,7 +62,7 @@ def to_reasoning_scene(scene, *, now=None):
         raise ValueError("Reasoning requires perception positions in Baxter's base frame")
     objects = []
     for object_id, label, (x, y, z), size in metric_objects(scene, now):
-        tag, display_label = LABEL_MAP[label]
+        tag, display_label = LABEL_MAP.get(label, (label, label.replace("_", " ")))
         objects.append({
             "object_id": object_id,
             "tag": tag,

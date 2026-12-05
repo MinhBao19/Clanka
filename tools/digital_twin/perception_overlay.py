@@ -20,8 +20,10 @@ STATUS_PATH = "metadata/perception"
 class PerceptionPoller:
     """Keep only the latest HTTP response. Consumers never wait for the camera."""
 
-    def __init__(self, url):
+    def __init__(self, url, *, image_url=None):
         self.url = url
+        self.image_url = image_url
+        self.image = (None, None, None)
         self.lock = Lock()
         self.stopping = Event()
         self.thread = Thread(target=self._poll, name="perception-poll", daemon=True)
@@ -53,6 +55,18 @@ class PerceptionPoller:
                     snapshot = None, f"Workspace perception unavailable ({exc})"
                 with self.lock:
                     self.latest = snapshot
+                if self.image_url:
+                    try:
+                        response = session.get(self.image_url, timeout=(0.35, 0.55))
+                        response.raise_for_status()
+                        if response.headers.get("Content-Type", "").split(";")[0] != "image/jpeg":
+                            raise ValueError("Expected an annotated JPEG frame")
+                        stamp = float(response.headers.get("X-Frame-Timestamp", time()))
+                        image = stamp, response.content, None
+                    except (requests.RequestException, ValueError) as exc:
+                        image = None, None, f"Camera image unavailable ({exc}). Enable perception --preview."
+                    with self.lock:
+                        self.image = image
                 self.stopping.wait(0.15)
 
 
@@ -112,7 +126,7 @@ class PerceptionOverlay:
                 age = max(0.0, now - scene["timestamp"])
                 self.tracks[path] = position, clock - age
                 caption = object_id + (" (camera preview)" if root.endswith("camera_preview") else "")
-                log(path, rr.Boxes3D(centers=[position], sizes=[size], colors=[COLORS[label]],
+                log(path, rr.Boxes3D(centers=[position], sizes=[size], colors=[COLORS.get(label, [80, 200, 150])],
                                      labels=[caption]), strict=True)
 
         for path, (_, seen) in tuple(self.tracks.items()):

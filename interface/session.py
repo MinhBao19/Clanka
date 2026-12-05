@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Full, Queue
 from tempfile import TemporaryDirectory
-from threading import Event, Lock, Thread
+from threading import Event, Lock, RLock, Thread
 from time import monotonic
 from uuid import uuid4
 
@@ -25,7 +25,8 @@ from reasoning.planner import RELATION_FIELDS, validate_scene
 
 from . import BLUEPRINT_NAME, RECORDING_NAME
 from .demo_udp import DemoUDPClient
-from .hardware import HardwareClient, Program, prepare
+from .hardware import HardwareClient, JOINT_SPEED, PERIOD
+from tools.digital_twin.core import MAX_JOINT_SPEED_RAD_S
 from .simulator import SimulationProcess
 
 
@@ -39,22 +40,9 @@ class _Playback:
     final_scene: dict
     event: dict
     start_event: dict
-    hardware: Program | None = None
+    run_id: str
     start_time_s: float | None = None
     cursor: int = 0
-
-    @property
-    def speed(self):
-        return 4 if self.hardware else 2
-
-
-@dataclass(frozen=True)
-class _HardwarePreview:
-    identifier: str
-    revision: int
-    expires: float
-    program: Program
-    event: dict
 
 
 def _normalize_scene(scene):
@@ -84,7 +72,7 @@ class ControllerSession:
         self.connect_url = connect_url
         self._backend_restartable = backend_restartable
         self.operations = Lock()
-        self.recording_access = Lock()
+        self.recording_access = RLock()
         self.model = BaxterKinematics(arm)
         self._telemetry_model = BaxterKinematics(arm)
         self.state = {"revision": -1}
@@ -93,17 +81,11 @@ class ControllerSession:
         self._calibration = calibration
         self._demo_arm_udp = demo_arm_udp
         self._hardware = None
-        startup_message = "Scene ready."
+        self._source = "simulated"
+        self._simulated_scene = scene
+        self._camera = None
         if demo_arm_udp:
             self._hardware = DemoUDPClient(hardware_port)
-            try:
-                measured = self._hardware.feedback()["positions"]
-            except (RuntimeError, OSError) as exc:
-                startup_message = f"Scene ready. Baxter feedback unavailable. {exc}"
-            else:
-                self._arms_state = {side: {"positions_rad": [measured[n] for n in names], "gripper_open": 1.0}
-                                    for side, names in self.model.joint_names_by_arm.items()}
-                startup_message = "Scene ready. Demo arms aligned to Baxter feedback."
         elif calibration:
             self._hardware = HardwareClient(arm, self.model.joint_names_by_arm, hardware_port, calibration=calibration)
         self._preview = None
@@ -119,7 +101,7 @@ class ControllerSession:
         self._simulator = None
         try:
             self._simulator = SimulationProcess(arm)
-            self._publish(scene, {"kind": "scene", "status": "success", "message": startup_message})
+            self._publish(scene, {"kind": "scene", "status": "success", "message": "Scene ready."})
             self._worker.start()
         except BaseException:
             if self._simulator is not None:
@@ -138,6 +120,8 @@ class ControllerSession:
         if hardware_worker is not None:
             hardware_worker.join()
         self._worker.join()
+        if self._camera is not None:
+            self._camera.close()
         with self.recording_access:
             self._recording.close()
 
@@ -178,14 +162,21 @@ class ControllerSession:
             simulator = self._simulator
             if simulator is None:
                 raise RuntimeError("The simulator stopped before the motion could be compiled.")
-            return simulator.compile(actions, scene, **initial)
+            options = {}
+            if self._hardware is not None:
+                options.update(sample_hz=1 / PERIOD, cruise=True, auto_pickup_arm=self._demo_arm_udp,
+                               joint_speed_limit_rad_s=MAX_JOINT_SPEED_RAD_S if self._demo_arm_udp else JOINT_SPEED)
+            return simulator.compile(actions, scene, **initial, **options)
         return compile_trajectory(actions, scene, self.model, **initial)
 
     @contextmanager
-    def _stage_trajectory(self, trajectory, revision):
+    def _stage_trajectory(self, trajectory, revision, scene=None, run_id=None):
         with TemporaryDirectory(prefix=".pending-", dir=self.output_dir) as temp:
             staging = Path(temp)
             (staging / "trajectory.json").write_text(json.dumps(trajectory, allow_nan=False), encoding="utf-8")
+            if scene is not None:
+                snapshot = {"run_id": run_id, "source": self._source, "scene": scene}
+                (staging / "scene.json").write_text(json.dumps(snapshot, allow_nan=False), encoding="utf-8")
             yield
             staging.rename(self.output_dir / f"{revision:06d}")
 
@@ -231,6 +222,9 @@ class ControllerSession:
             try:
                 with self._stage_trajectory(trajectory, revision):
                     recording = self._open_recording(recording_id)
+                    recording.show_camera(self._source == "camera")
+                    if self._camera is not None:
+                        self._camera.reset_display()
                     self._record_snapshot(recording, trajectory, scene, event, revision, time_s=0.)
             except BaseException:
                 try:
@@ -252,7 +246,7 @@ class ControllerSession:
         return state
 
     def _set_state(self, revision, scene, event, *, running=False):
-        if self._preview and self._preview.revision != revision:
+        if self._preview and self._preview.start_event["revision"] != revision:
             self._preview = None
         preview = self._preview
         recordings = [
@@ -270,6 +264,8 @@ class ControllerSession:
             "simulation_running": self._simulator is not None,
             "simulation_pid": self._simulator.pid if self._simulator is not None else None,
             "scene": scene,
+            "scene_source": self._source,
+            "preview_id": preview.run_id if preview else None,
             "tabletop": None if self._calibration else {
                 "frame_id": "base", "height_m": TOP_Z, "x_limits_m": X_LIMITS, "y_limits_m": Y_LIMITS,
             },
@@ -296,28 +292,28 @@ class ControllerSession:
                 "arm": self.model.arm,
                 "running": self._hardware_worker is not None,
                 "preview": None if preview is None else {
-                    "id": preview.identifier,
+                    "id": preview.run_id,
                     "command": preview.event["command"],
                     "actions": [action["action"] for action in preview.event["plan"]["actions"]],
-                    "arms": sorted({frame["active_arm"] for frame in preview.program.trajectory["samples"]
+                    "arms": sorted({frame["active_arm"] for frame in preview.trajectory["samples"]
                                     if frame["action_index"] >= 0}),
-                    "duration_s": preview.program.trajectory["samples"][-1]["time_s"],
+                    "duration_s": preview.trajectory["samples"][-1]["time_s"],
                 },
             }
         return self.state
 
-    def _queue(self, trajectory, scene, final_scene, event, *, hardware=None):
+    def _queue(self, trajectory, scene, final_scene, event, *, run_id=None):
         revision = self.state["revision"] + 1
         start_event = {**event, "revision": revision, "status": "running",
-                       "message": "Previewing the hardware path in Rerun." if hardware else "Simulating motion."}
+                       "message": "Playing the saved run in Rerun." if run_id else "Simulating motion."}
         with self.recording_access:
             self._check_open()
             if self._simulator is None:
                 raise RuntimeError("The simulator stopped before the motion could start.")
-            with self._stage_trajectory(trajectory, revision):
-                playback = _Playback(trajectory, scene, final_scene, event, start_event, hardware)
-                self._simulator.play([{"time_s": sample["time_s"] / playback.speed}
-                                      for sample in trajectory["samples"]])
+            run_id = run_id or uuid4().hex
+            with self._stage_trajectory(trajectory, revision, scene, run_id):
+                playback = _Playback(trajectory, scene, final_scene, event, start_event, run_id)
+                self._simulator.play(trajectory["samples"])
             self._pending = playback
             state = self._set_state(revision, scene, start_event, running=True)
         return state
@@ -334,7 +330,7 @@ class ControllerSession:
         samples = job.trajectory["samples"]
         if not start == job.cursor < end <= len(samples):
             raise RuntimeError("The simulator returned an invalid motion sample range.")
-        batch = [{**sample, "time_s": job.start_time_s + sample["time_s"] / job.speed}
+        batch = [{**sample, "time_s": job.start_time_s + sample["time_s"]}
                  for sample in samples[start:end]]
         # A sink may accept part of the batch before it reports an error.
         self._last_time_s = batch[-1]["time_s"]
@@ -346,10 +342,8 @@ class ControllerSession:
         self._last_time_s += 1e-6
         self._recording.note(self._last_time_s, job.event["message"], idle=True)
         self._recording.flush()
-        if job.hardware:
-            self._preview = _HardwarePreview(uuid4().hex, job.start_event["revision"], monotonic() + 180,
-                                             job.hardware, job.event)
-        elif self._hardware is None:
+        self._preview = job
+        if self._hardware is None:
             self._arms_state = {arm: batch[-1][arm] for arm in self.model.joint_names_by_arm}
         self._pending = None
         self._set_state(job.start_event["revision"], job.final_scene, job.event)
@@ -363,14 +357,14 @@ class ControllerSession:
             elif job is None and kind == "idle" and not self._write_hardware_feedback():
                 self._last_time_s = self._timeline_time(now)
                 self._recording.write_idle(self._last_time_s, self._telemetry_model)
-        except Exception:
+        except Exception as exc:
             LOG.exception("Simulation telemetry failed")
             if self._hardware_worker is not None:
                 self._hardware_cancel.set()
             if job is not None:
                 self._pending = None
                 failed = {
-                    **job.event, "status": "error", "message": "Could not stream the simulated motion.",
+                    **job.event, "status": "error", "message": f"Could not stream the simulated motion: {exc}",
                 }
                 self._set_state(job.start_event["revision"], job.scene, failed)
                 try:
@@ -394,6 +388,8 @@ class ControllerSession:
                     return
                 if event is not None:
                     self._tick(event)
+                    if self._camera is not None:
+                        self._camera.write_latest(self._recording, self._timeline_time(monotonic()))
                     continue
                 if simulator.alive:
                     continue
@@ -406,7 +402,65 @@ class ControllerSession:
                                 running=self._hardware_worker is not None)
             simulator.close()
 
+    def view_state(self):
+        with self.recording_access:
+            state, camera = self.state, self._camera
+        if camera is None:
+            return state
+        try:
+            live = camera.scene()
+        except ValueError as exc:
+            return {**state, "camera_scene": {"frame_id": "base", "objects": []}, "camera_status": str(exc)}
+        return {**state, "camera_scene": live}
+
+    def select_source(self, payload):
+        source = payload.get("source")
+        if source not in ("simulated", "camera"):
+            raise ValueError("Choose a supported scene source.")
+        if source == self._source:
+            return self.state
+        camera = None
+        scene = self._simulated_scene
+        if source == "camera":
+            from .camera import ControllerCamera
+
+            self._simulated_scene = self.state["scene"]
+            scene = {"frame_id": "base", "objects": []}
+            camera = ControllerCamera()
+        previous = self._camera
+        message = ("Showing live camera detections. Simulate captures their poses."
+                   if camera else "Simulated objects selected.")
+        try:
+            with self.recording_access:
+                old_source = self._source
+                try:
+                    self._recording.show_camera(camera is not None, self._timeline_time(monotonic()))
+                    self._camera, self._source = camera, source
+                    state = self._publish(scene, {"kind": "scene", "status": "success", "message": message})
+                except Exception:
+                    self._camera, self._source = previous, old_source
+                    self._recording.show_camera(previous is not None, self._timeline_time(monotonic()))
+                    raise
+        except Exception:
+            if camera is not None:
+                camera.close()
+            raise
+        if previous is not None:
+            previous.close()
+        return state
+
+    def align_simulation(self, _payload):
+        if self._hardware is None:
+            raise ValueError("Select a Baxter playback mode to read the arm pose.")
+        measured = self._hardware.joint_snapshot()["positions"]
+        self._arms_state = {side: {"positions_rad": [measured[n] for n in names], "gripper_open": 1.}
+                            for side, names in self.model.joint_names_by_arm.items()}
+        return self._publish(self.state["scene"], {"kind": "scene", "status": "success",
+                             "message": "Copied measured arm positions into the simulator."})
+
     def edit(self, payload):
+        if self._source == "camera":
+            raise ValueError("Select Simulated objects to edit poses.")
         operation = payload.get("operation")
         scene = self.state["scene"]
         objects = [obj.copy() for obj in scene["objects"]]
@@ -471,7 +525,7 @@ class ControllerSession:
                  "decision": {"backend": mode}}
         try:
             plan = plan_request(scene, command, mode, decision_log=event["decision"],
-                                respect_manipulation_arm=self._demo_arm_udp,
+                                respect_manipulation_arm=self._hardware is not None,
                                 tabletop_geometry=self._calibration is None)
         except ValueError as exc:
             return {**event, "status": "no_plan", "message": str(exc)}
@@ -481,71 +535,58 @@ class ControllerSession:
         return event
 
     def run(self, payload):
-        if self._demo_arm_udp:
-            with self.recording_access:
-                return self._start_hardware(self.state["scene"], {"message": "Planning Baxter arm motion."},
-                                            payload=payload)
         return self.animate(payload)
 
     def animate(self, payload):
         scene = self.state["scene"]
+        if self._camera is not None:
+            try:
+                snapshot = self._camera.scene()
+                scene = {**_normalize_scene(snapshot), "observation_time_s": snapshot["observation_time_s"]}
+            except ValueError as exc:
+                return self._publish({"frame_id": "base", "objects": []},
+                                     {"kind": "animation", "status": "error", "message": str(exc)})
         event = self._plan(payload, scene, animation_only=True)
         if event["status"] != "success":
             return self._publish(scene, event)
         plan = event["plan"]
         try:
             trajectory = self._compile(plan, scene, background=True)
-        except (MotionIKError, RuntimeError) as exc:
+        except (ValueError, MotionIKError, RuntimeError) as exc:
             return self._publish(scene, {**event, "status": "error", "message": str(exc)})
         updated = _normalize_scene({**scene, "objects": plan["final_scene"]["objects"]})
         event["capture_episodes"] = {frame["action_index"]: frame["episode_id"]
                                      for frame in trajectory["keyframes"] if frame.get("episode_id")}
         event["message"] = f"Simulated {len(plan['actions'])} actions."
-        if self._hardware is not None:
+        if self._hardware is not None or self._source == "camera":
             updated = scene
-            event["message"] += " The controller kept the scene poses for Baxter."
+            event["message"] += " Starting object poses retained."
         return self._queue(trajectory, scene, updated, event)
 
     def hardware_preview(self, payload):
-        if self._hardware is None or self._simulator is None:
-            raise ValueError("Enable hardware playback and start the simulator to preview Baxter motion.")
-        scene = self.state["scene"]
-        with self.recording_access:
-            self._preview = None
-            self.state = {**self.state, "hardware": {**self.state["hardware"], "preview": None}}
-        event = self._plan(payload, scene)
-        if event["status"] != "success":
-            return self._publish(scene, event)
-        snapshot = self._hardware.feedback()
-        if self._demo_arm_udp:
-            program = self._simulator.prepare_demo(event["plan"], scene, snapshot)
-        else:
-            program = prepare(event["plan"], scene, self.model, self._calibration, snapshot)
-        event.update(kind="hardware_preview", message="Hardware preview ready. Review the path in Rerun.")
-        return self._queue(program.trajectory, scene, scene, event, hardware=program)
+        run = self._preview
+        if run is None or payload.get("preview_id") != run.run_id:
+            raise ValueError("Simulate the command first, then select its saved preview.")
+        return self._queue(run.trajectory, run.scene, run.final_scene, run.event, run_id=run.run_id)
 
     def hardware_execute(self, payload):
         with self.recording_access:
             self._check_open()
-            preview = self._preview
-            if (preview is None or payload.get("preview_id") != preview.identifier
-                    or payload.get("confirmed") is not True or monotonic() >= preview.expires):
-                raise ValueError("Review and confirm a current hardware preview before moving Baxter.")
-            event = {**preview.event, "message": "Driving physical Baxter.", "preview_id": preview.identifier}
-            return self._start_hardware(self.state["scene"], event, program=preview.program)
-
-    def _start_hardware(self, scene, event, *, program=None, payload=None):
-        self._check_open()
-        self._preview = None
-        self._hardware_cancel.clear()
-        revision = self.state["revision"] + 1
-        event = {**event, "kind": "hardware", "status": "running"}
-        worker = Thread(target=self._execute_hardware, args=(program, revision, scene, event, payload),
-                        name="clanka-hardware", daemon=True)
-        self._hardware_worker = worker
-        state = self._set_state(revision, scene, event, running=True)
-        worker.start()
-        return state
+            run = self._preview
+            if (self._hardware is None or run is None or payload.get("preview_id") != run.run_id
+                    or payload.get("confirmed") is not True):
+                raise ValueError("Select the current simulated run before executing on Baxter.")
+            self._preview = None
+            self._hardware_cancel.clear()
+            revision = self.state["revision"] + 1
+            event = {**run.event, "kind": "hardware", "status": "running",
+                     "message": "Checking the saved targets for Baxter playback.", "preview_id": run.run_id}
+            worker = Thread(target=self._execute_hardware, args=(run.trajectory, revision, run.scene, event),
+                            name="clanka-hardware", daemon=True)
+            self._hardware_worker = worker
+            state = self._set_state(revision, run.scene, event, running=True)
+            worker.start()
+            return state
 
     def hardware_stop(self, _payload):
         self._hardware_cancel.set()
@@ -589,20 +630,10 @@ class ControllerSession:
             self._recording.write_samples(samples, self._telemetry_model)
         return bool(samples)
 
-    def _execute_hardware(self, program, revision, scene, event, payload):
+    def _execute_hardware(self, trajectory, revision, scene, event):
         try:
-            if payload is not None:
-                planned = self._plan(payload, scene)
-                if planned["status"] != "success":
-                    raise ValueError(planned["message"])
-                simulator = self._simulator
-                if simulator is None or self._hardware_cancel.is_set():
-                    raise RuntimeError("Hardware run cancelled.")
-                program = simulator.prepare_demo(planned["plan"], scene, self._hardware.feedback())
-                event = {**planned, **event, "message": "Driving physical Baxter."}
-                with self._stage_trajectory(program.trajectory, revision):
-                    if self._hardware_cancel.is_set():
-                        raise RuntimeError("Hardware run cancelled.")
+            program = self._hardware.from_saved_run(trajectory, self._hardware_cancel)
+            event = {**event, "message": "Replaying the saved run on Baxter."}
             with self.recording_access:
                 self._check_open()
                 if self._hardware_cancel.is_set():
@@ -626,7 +657,8 @@ class ControllerSession:
             event = {**event, "status": "error", "message": "Hardware execution failed. Check the controller log."}
         else:
             if self._demo_arm_udp:
-                scene = _normalize_scene({**scene, "objects": event["plan"]["final_scene"]["objects"]})
+                if self._source == "simulated":
+                    scene = _normalize_scene({**scene, "objects": event["plan"]["final_scene"]["objects"]})
                 message = "Baxter completed the demo arm motion. The simulator applied the object actions."
             else:
                 message = "Baxter reached the targets. Verify object poses before the next command."

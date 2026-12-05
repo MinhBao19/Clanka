@@ -158,7 +158,9 @@ def create_app(
             timestamp, jpeg = store.get_preview()
             if jpeg is None or not -0.25 <= time.time() - timestamp <= max_age_s:
                 raise HTTPException(status_code=503, detail="Awaiting a fresh camera frame")
-            return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+            return Response(jpeg, media_type="image/jpeg", headers={
+                "Cache-Control": "no-store", "X-Frame-Timestamp": str(timestamp),
+            })
 
     @app.get("/objects/{label}")
     def object_by_label(label: str):

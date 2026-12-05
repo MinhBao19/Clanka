@@ -40,8 +40,12 @@ function transformFromPose([x, y, z, roll, pitch, yaw]) {
   ];
 }
 
+function displayScene() {
+  return state.camera_scene ?? state.scene;
+}
+
 function selectedObject() {
-  return state?.scene.objects.find((object) => object.object_id === selectedId);
+  return displayScene().objects.find((object) => object.object_id === selectedId);
 }
 
 function showMessage(message, kind = "") {
@@ -61,9 +65,12 @@ function backendRunning() {
 function updateControls() {
   const locked = editingLocked();
   byId("run-fields").disabled = locked || !state.simulation_running || !state.models.some((model) => model.available);
-  byId("pose-fields").disabled = locked;
-  byId("shuffle").disabled = locked || !state?.tabletop || !state.scene.objects.length;
-  byId("add").disabled = locked;
+  const camera = state?.scene_source === "camera";
+  byId("scene-source").disabled = locked;
+  byId("scene-source").value = camera ? "camera" : "simulated";
+  byId("pose-fields").disabled = locked || camera;
+  byId("shuffle").disabled = locked || camera || !state?.tabletop || !state.scene.objects.length;
+  byId("add").disabled = locked || camera;
   byId("new-recording").disabled = locked;
   const toggle = byId("backend-toggle");
   const toggleLabel = backendRunning() ? "Stop backend" : "Start backend";
@@ -71,23 +78,21 @@ function updateControls() {
   toggle.hidden = state?.backend_restartable === false;
   if (toggle.textContent !== toggleLabel) toggle.textContent = toggleLabel;
   byId("refresh").disabled = busy || backendChanging;
-  byId("objects").disabled = busy || backendChanging || !state?.scene.objects.length;
+  byId("objects").disabled = busy || backendChanging || !state || !displayScene().objects.length;
   const hardware = state?.hardware;
   const udpDemo = hardware?.mode === "demo_arm_udp";
-  byId("animate").hidden = !udpDemo || !state.animation_available;
-  const preview = udpDemo ? null : hardware?.preview;
-  const simulateButton = byId("simulate");
-  const simulateLabel = udpDemo ? "Simulate on Baxter" : "Simulate";
-  if (simulateButton.textContent !== simulateLabel) simulateButton.textContent = simulateLabel;
-  const executeButton = byId("hardware-execute");
+  const preview = hardware?.preview;
+  const activeRecording = !byId("recording-select").value;
+  byId("hardware-preview").disabled = locked || !state?.preview_id || !activeRecording;
   byId("hardware-controls").hidden = !hardware;
-  byId("hardware-preview").hidden = !hardware || udpDemo;
+  byId("hardware-align").disabled = locked;
+  const executeButton = byId("hardware-execute");
   executeButton.hidden = !preview;
-  executeButton.disabled = locked;
+  executeButton.disabled = locked || !activeRecording;
   byId("hardware-stop").hidden = !hardware?.running;
   const mode = udpDemo ? `Physical Baxter over UDP · default ${hardware.arm} arm` : `Physical Baxter · ${hardware?.arm} arm`;
   byId("hardware-plan").textContent = preview
-    ? `${hardware.arm} arm · ${preview.command} · ${preview.actions.map((action) => action.replaceAll("_", " ")).join(" → ")}`
+    ? `${preview.arms.join(" + ")} arm · ${preview.command} · ${preview.actions.map((action) => action.replaceAll("_", " ")).join(" → ")}`
     : hardware ? mode : "";
 }
 
@@ -139,7 +144,7 @@ function drawRecordingLinks() {
 
 function drawObjects() {
   const select = byId("objects");
-  const options = state.scene.objects.map((object) => {
+  const options = displayScene().objects.map((object) => {
     const label = object.display_label || object.tag;
     const text = label === object.object_id ? label : `${label} · ${object.object_id}`;
     return new Option(text, object.object_id);
@@ -177,15 +182,15 @@ function drawEditor() {
 }
 
 function applyState(next, preferredId = selectedId) {
-  const sceneChanged = busy || !state || next.revision !== state.revision
+  const sceneChanged = busy || !state || next.camera_scene || next.revision !== state.revision
     || next.backend_pid !== state.backend_pid || next.running !== state.running || preferredId !== selectedId;
   state = next;
   drawViewer();
   if (sceneChanged) {
-    selectedId = state.scene.objects.find((object) => object.object_id === preferredId)?.object_id
-      ?? state.scene.objects[0]?.object_id ?? null;
+    selectedId = displayScene().objects.find((object) => object.object_id === preferredId)?.object_id
+      ?? displayScene().objects[0]?.object_id ?? null;
     adding = false;
-    byId("frame").textContent = state.scene.frame_id ? `Frame ${state.scene.frame_id}` : "";
+    byId("frame").textContent = state.camera_status ?? (displayScene().frame_id ? `Frame ${displayScene().frame_id}` : "");
     drawModels();
     drawObjects();
     drawEditor();
@@ -262,7 +267,16 @@ async function fetchState(path, message, body, preferredId) {
 }
 
 byId("refresh").addEventListener("click", () => fetchState("/api/state", "Refreshing the scene…"));
-byId("recording-select").addEventListener("change", drawRecordingLinks);
+byId("recording-select").addEventListener("change", () => {
+  drawRecordingLinks();
+  updateControls();
+});
+
+byId("scene-source").addEventListener("change", (event) => {
+  fetchState("/api/scene/source", "Switching object source…", {
+    revision: state.revision, source: event.target.value,
+  });
+});
 
 byId("backend-toggle").addEventListener("click", async () => {
   if (backendChanging || !state) return;
@@ -311,17 +325,27 @@ byId("run-form").addEventListener("submit", (event) => {
     byId("command").focus();
     return;
   }
-  const path = event.submitter?.getAttribute("formaction") ?? "/api/run";
-  fetchState(path, "Planning and compiling the motion…", {
+  byId("recording-select").value = "";
+  fetchState("/api/run", "Planning and compiling the motion…", {
     revision: state.revision, command, mode: byId("model").value,
   });
 });
 
+byId("hardware-preview").addEventListener("click", () => {
+  if (editingLocked() || !state.preview_id) return;
+  fetchState("/api/hardware/preview", "Replaying saved run in Rerun…", {
+    revision: state.revision, preview_id: state.preview_id,
+  });
+});
+
+byId("hardware-align").addEventListener("click", () => {
+  if (editingLocked()) return;
+  fetchState("/api/hardware/align", "Reading Baxter joint positions…", {revision: state.revision});
+});
+
 byId("hardware-execute").addEventListener("click", () => {
-  const hardware = state?.hardware;
-  if (editingLocked() || !hardware?.preview || hardware.mode === "demo_arm_udp") return;
-  const { arm, preview } = hardware;
-  if (!window.confirm(`Move Baxter’s ${arm} arm for “${preview.command}”? Confirm that you reviewed the Rerun preview, verified the measured scene and cleared the workspace.`)) return;
+  const preview = state?.hardware?.preview;
+  if (editingLocked() || !preview || byId("recording-select").value) return;
   fetchState("/api/hardware/execute", "Checking Baxter before execution…", {
     revision: state.revision, preview_id: preview.id, confirmed: true,
   });

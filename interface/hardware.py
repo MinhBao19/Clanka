@@ -202,7 +202,10 @@ class AgentClient:
     def __init__(self, names, port):
         self.names = set(names)
         self.agent = f"http://127.0.0.1:{port}"
-        self.secret = token()
+
+    @property
+    def secret(self):
+        return token()
 
     def _request(self, path, payload=None):
         try:
@@ -220,29 +223,81 @@ class AgentClient:
             raise RuntimeError("Invalid response from Baxter agent.")
         return result
 
-    def feedback(self, *, session=None):
+    def joint_snapshot(self):
+        """Read arm positions without acquiring a lease or requiring drive mode."""
         started = monotonic()
         state = self._request("/state")
-        age = state.get("feedback_age")
-        if (type(age) not in (int, float) or not 0 <= age < MAX_AGE - (monotonic() - started)
-                or state.get("ready") is not True or state.get("allow_motion") is not True
-                or not isinstance(state.get("instance"), str)
-                or type(state.get("sequence")) is not int or state["sequence"] <= 0):
-            raise RuntimeError("Baxter is inhibited or joint feedback is stale.")
+        self._check_joints(state, monotonic() - started)
+        return state
+
+    def feedback(self, *, session=None):
+        state = self.joint_snapshot()
+        if state.get("allow_motion") is not True:
+            raise RuntimeError("The Baxter agent has motion disabled.")
+        if state.get("ready") is not True:
+            issues = state.get("readiness_issues") or []
+            raise RuntimeError(state.get("fault") or ", ".join(issues) or "Baxter reports it is not ready to move.")
         if state.get("session") != session or (session and state.get("fault")):
             raise RuntimeError(state.get("fault") or "Another Baxter drive session is active or the lease expired.")
+        if session is None:
+            self._check_limits(state)
+        return state
+
+    def _check_joints(self, state, transit):
+        age = state.get("feedback_age")
+        if (type(age) not in (int, float) or not 0 <= age < MAX_AGE - transit
+                or not isinstance(state.get("instance"), str)
+                or type(state.get("sequence")) is not int or state["sequence"] <= 0):
+            raise RuntimeError(state.get("last_joint_rejection") or state.get("fault")
+                               or "Baxter joint feedback is missing or stale.")
         measured = state.get("positions")
         if (not isinstance(measured, dict) or measured.keys() != self.names
                 or any(type(value) not in (int, float) or not isfinite(value) for value in measured.values())):
             raise RuntimeError("Complete measured Baxter joint angles are required.")
-        if session is None:
-            limits = state.get("limits")
-            if (not isinstance(limits, dict) or limits.keys() != self.names
-                    or any(not isinstance(pair, list) or len(pair) != 2
-                           or not all(type(v) in (int, float) and isfinite(v) for v in pair)
-                           or not pair[0] < pair[1] for pair in limits.values())):
-                raise RuntimeError("Baxter must report its URDF joint limits.")
-        return state
+
+    def _check_limits(self, state):
+        limits = state.get("limits")
+        if (not isinstance(limits, dict) or limits.keys() != self.names
+                or any(not isinstance(pair, list) or len(pair) != 2
+                       or not all(type(v) in (int, float) and isfinite(v) for v in pair)
+                       or not pair[0] < pair[1] for pair in limits.values())):
+            raise RuntimeError("Baxter must report its URDF joint limits.")
+
+    def _saved_targets(self, trajectory, cancel, tolerance):
+        names = trajectory["joint_names"]
+        samples = trajectory["samples"]
+        if len(samples) < 2 or samples[-1]["time_s"] > MAX_DURATION:
+            raise ValueError(f"Baxter needs a nonempty run of at most {MAX_DURATION} seconds.")
+        state = self.feedback()
+        targets = []
+        for index, sample in enumerate(samples):
+            if cancel.is_set():
+                raise RuntimeError("Hardware run cancelled.")
+            target = {name: value for side, joints in names.items()
+                      for name, value in zip(joints, sample[side]["positions_rad"], strict=True)}
+            if target.keys() != self.names:
+                raise ValueError("The saved run and the Baxter agent have different joint names.")
+            for name, value in target.items():
+                lo, hi = state["limits"][name]
+                if not lo <= value <= hi:
+                    raise ValueError(f"Sample {index}: {name} is outside Baxter's joint limits.")
+            if index == 0:
+                joint = max(target, key=lambda n: abs(target[n] - state["positions"][n]))
+                error = abs(target[joint] - state["positions"][joint])
+                if error > tolerance:
+                    raise ValueError(f"Starting pose differs at {joint} by {error:.3f} rad "
+                                     f"(allowed {tolerance:g}). Copy Baxter's pose and simulate again.")
+            targets.append(target)
+        return {**state, "positions": targets[0]}, targets
+
+
+def wait_for_sample(cancel, origin, samples, index):
+    """Schedule against one monotonic origin. A missed sample ends the run."""
+    due = origin + samples[index]["time_s"]
+    if cancel.wait(max(0., due - monotonic())):
+        raise RuntimeError("Hardware run cancelled.")
+    if index and monotonic() - due >= samples[index]["time_s"] - samples[index - 1]["time_s"]:
+        raise RuntimeError(f"Baxter playback missed the deadline for sample {index}.")
 
 
 class HardwareClient(AgentClient):
@@ -257,7 +312,9 @@ class HardwareClient(AgentClient):
         grippers = state.get("grippers")
         grip = grippers.get(self.arm) if isinstance(grippers, dict) else None
         if not isinstance(grip, dict) or grip.get("usable") is not True:
-            raise RuntimeError("A calibrated electric gripper with fresh feedback is required.")
+            issues = (state.get("gripper_issues") or {}).get(self.arm, [])
+            detail = ", ".join(issues) or f"A calibrated {self.arm} electric gripper with fresh feedback is required."
+            raise RuntimeError(detail)
         opening = grip.get("opening")
         if type(opening) not in (int, float) or not 0 <= opening <= 1:
             raise RuntimeError("Baxter did not report a valid gripper position.")
@@ -265,6 +322,36 @@ class HardwareClient(AgentClient):
                                 or grip.get("released") is not True or opening < 0.95):
             raise RuntimeError("Start with the electric gripper fully open and stationary.")
         return state
+
+    def from_saved_run(self, trajectory, cancel):
+        start, both_arms = self._saved_targets(trajectory, cancel, SETTLE_TOLERANCE)
+        samples = trajectory["samples"]
+        if any(s["active_arm"] != self.arm for s in samples if s["action_index"] >= 0):
+            raise ValueError(f"The electric-gripper interface can only replay the configured {self.arm} arm.")
+        if trajectory["final_held_object_id"] is not None:
+            raise ValueError("The calibrated hardware run must finish with the object released.")
+        self.calibration.check_path([sample["tool_pose"] for sample in samples])
+        targets = []
+        for index, (sample, full) in enumerate(zip(samples, both_arms)):
+            if cancel.is_set():
+                raise RuntimeError("Hardware run cancelled.")
+            contact = self.model.self_contact(sample["left"]["positions_rad"], sample["right"]["positions_rad"],
+                                              {side: sample[side]["gripper_open"] for side in ("left", "right")})
+            if contact:
+                raise ValueError(f"Sample {index}: modeled Baxter contact between {contact[0]} and {contact[1]}.")
+            targets.append({n: full[n] for n in trajectory["joint_names"][self.arm]})
+        # Start the physical gripper at the beginning of the simulated gripper stroke.
+        steps = {}
+        previous = 0
+        for knot in trajectory["keyframes"]:
+            end = knot["sample_index"]
+            opening = samples[end][self.arm]["gripper_open"]
+            if opening != samples[previous][self.arm]["gripper_open"]:
+                if opening not in (0, 1) or _distance(targets[end], targets[previous]) > 1e-6:
+                    raise ValueError("The electric gripper requires a stationary open or close stroke.")
+                steps[previous + 1] = int(opening)
+            previous = end
+        return Program(trajectory, start, targets, steps)
 
     def execute(self, program: Program, cancel: Event, *, on_feedback=None):
         """Dispatch the reviewed targets and optionally report (index, target, state).
@@ -292,8 +379,8 @@ class HardwareClient(AgentClient):
         deadline = sequence_at + MAX_DURATION + 30
         holding = False
 
-        def tick(index, opening=None, *, check_grasp=True):
-            nonlocal sequence, sequence_at
+        def tick(index, opening=None, *, scheduled=False):
+            nonlocal sequence, sequence_at, origin
             target = program.targets[index]
             now = monotonic()
             if cancel.is_set() or now >= deadline:
@@ -311,19 +398,25 @@ class HardwareClient(AgentClient):
             if self.model:
                 self.calibration.check_path([self.model.forward([measured[name] for name in self.model.joint_names])])
             grip = state["grippers"][self.arm]
-            if check_grasp and holding and grip.get("gripping") is not True:
+            if holding and opening != 1 and grip.get("gripping") is not True:
                 raise RuntimeError("Baxter lost its grip on the object.")
             if cancel.is_set():
                 raise RuntimeError("Hardware run cancelled.")
             payload = {"session": lease, "positions": target}
             if opening is not None:
                 payload["gripper_open"] = opening
-            result = self._request("/command", payload)
-            if result.get("accepted") is not True:
-                raise RuntimeError("Baxter did not accept the motion update.")
+            result = {}
+            if scheduled:
+                if origin is None:
+                    origin = monotonic()
+                wait_for_sample(cancel, origin, samples, index)
+                result = self._request("/command", payload)
+                if result.get("accepted") is not True:
+                    raise RuntimeError("Baxter did not accept the motion update.")
             if on_feedback is not None:
                 on_feedback(index, target.copy(), deepcopy(state))
-            cancel.wait(max(0., PERIOD - (monotonic() - now)))
+            if not scheduled:
+                cancel.wait(max(0., PERIOD - (monotonic() - now)))
             return measured, grip, result
 
         def settle(index):
@@ -335,25 +428,42 @@ class HardwareClient(AgentClient):
             raise RuntimeError("Baxter did not reach the joint target.")
 
         try:
-            for index in range(len(program.targets)):
-                tick(index)
-                if index in program.gripper_steps:
-                    settle(index)
-                    opening = program.gripper_steps[index]
-                    _, _, response = tick(index, opening, check_grasp=False)
+            samples = program.trajectory["samples"]
+            origin = None
+            pending = None
+            for index, target in enumerate(program.targets):
+                opening = program.gripper_steps.get(index)
+                if pending:
+                    command, requested, anchor = pending
+                    # Confirm grasp/release before sending any departing arm target.
+                    if _distance(target, anchor) > 1e-6 or opening is not None:
+                        grip = self.feedback(session=lease)["grippers"][self.arm]
+                        reached = (grip.get("released") is True and grip.get("opening", -1) >= 0.95
+                                   if requested else grip.get("gripping") is True)
+                        if grip.get("command") != command or grip.get("moving") is not False or not reached:
+                            raise RuntimeError(f"Gripper did not finish before saved sample {index}.")
+                        holding, pending = not requested, None
+                if opening is not None:
+                    grip_state = self.feedback(session=lease)
+                    if _distance(grip_state["positions"], target) > SETTLE_TOLERANCE:
+                        raise RuntimeError(f"Baxter had not settled for the gripper stroke at sample {index}.")
+                _, _, response = tick(index, opening, scheduled=True)
+                if opening is not None:
                     command = response.get("gripper_command")
                     if not isinstance(command, str) or not command:
                         raise RuntimeError("Baxter did not acknowledge the gripper request.")
-                    expires = monotonic() + 4.
-                    while monotonic() < expires:
-                        _, grip, _ = tick(index, check_grasp=False)
-                        reached = (grip.get("released") is True and grip.get("opening", -1) >= 0.95
-                                   if opening else grip.get("gripping") is True)
-                        if grip.get("command") == command and grip.get("moving") is False and reached:
-                            holding = not opening
-                            break
-                    else:
-                        raise RuntimeError("Baxter did not confirm the requested grasp or release.")
+                    pending, holding = (command, opening, target), False
+            if pending:
+                command, opening, _ = pending
+                expires = monotonic() + 4.
+                while monotonic() < expires:
+                    _, grip, _ = tick(index)
+                    reached = (grip.get("released") is True and grip.get("opening", -1) >= 0.95
+                               if opening else grip.get("gripping") is True)
+                    if grip.get("command") == command and grip.get("moving") is False and reached:
+                        break
+                else:
+                    raise RuntimeError("Baxter did not confirm the final gripper request.")
             settle(len(program.targets) - 1)
             if cancel.is_set():
                 raise RuntimeError("Hardware run cancelled.")

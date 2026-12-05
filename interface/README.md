@@ -12,7 +12,7 @@ borderless Firefox window. Pick Offline, JEV, or ChatGPT, then enter a tabletop
 command. The controller runs the existing planner and Baxter motion compiler.
 Edits and completed commands update the session scene, and each new command
 starts from the previous simulated arm pose.
-The controller plays simulation-only commands at 2× speed in a background worker. You can
+The controller plays each run at its saved sample times in a background worker. You can
 close the browser while a command runs. Scene edits are available between runs.
 Use **Stop backend** to shut down the controller backend, simulator and telemetry.
 The panel stays available for **Start backend**, which loads the configured scene,
@@ -95,11 +95,33 @@ Use `--record-only` to save files without a viewer, `--scene` to start with
 another scene, `--arm left` to set the idle tool and initial view, or `--connect` to target an
 existing Rerun proxy. The controller is served on loopback.
 
-## Play a virtual tabletop command on Baxter over UDP
+## Select objects and preview a run
 
-**Animate in Rerun** plays the command on the virtual arms and props. It keeps
-the controller's starting scene for the next Baxter command. **Simulate on
-Baxter** sends a collision-checked trajectory to the physical arms over UDP.
+Use **Simulated objects** to edit the virtual scene. For **Camera-detected objects**,
+start the team's perception service with its calibrated camera profile and annotated preview.
+For the Baxter head camera, run this from the repository root in the perception environment:
+
+```bash
+python perception/serve.py --mode live --preview --camera-config perception/config/baxter_camera.yaml
+```
+
+The head camera profile uses the ROS calibration service on port 8004. A fixed camera
+can instead use the perception service's measured JSON via `--calibration`.
+The controller reads `http://127.0.0.1:8003/scene` and the sibling `/preview.jpg`.
+Set `CLANKA_PERCEPTION_URL` to the full scene endpoint for another installation.
+The Rerun **Live camera** tab shows annotated frames. Live 3D detections and the
+controller object list use metric positions in the Baxter base frame. The supplied
+perception profile recognises soda cans and cups. For different props, configure
+the detector labels and measured dimensions in the perception configuration.
+
+**Simulate** takes one scene snapshot, plans the command and saves the joint samples.
+The revision directory contains `trajectory.json` with both arms' joint names,
+positions in radians and relative sample times, and `scene.json` with the source
+and run ID. **Preview** plays that same run again. A new camera frame can update
+the live overlay while the reviewed trajectory remains fixed. Switch back to
+**Simulated objects** to recover the editable scene.
+
+## Play a saved tabletop run on Baxter over UDP
 
 The UDP demo uses the default virtual tabletop scene and moves either or both
 physical Baxter arms along the simulated path. Gripper actions and object motion
@@ -121,12 +143,12 @@ source .env.twin
 python -m interface --demo-arm-udp --arm right
 ```
 
-Clear the physical workspace and keep Baxter's emergency stop accessible. Enter
-a tabletop command and select **Simulate on Baxter**. The controller plans and
-checks the path, then sends the arm targets directly to the local agent at
-`127.0.0.1:5007` over UDP. Follow measured arm motion in Rerun. Use **Stop Baxter
-command** to end the run or Baxter's physical emergency stop for an immediate
-stop.
+To start the simulated arms at Baxter’s measured pose, click **Copy Baxter pose to sim**
+before **Simulate**. This action reads joint angles. Click **Execute on Baxter** to
+send the selected run’s targets to the local agent at `127.0.0.1:5007`. A starting
+pose mismatch or agent fault appears in the controller. To change the starting
+pose, copy the current angles and simulate a new run. **Stop Baxter command**
+remains available during physical playback.
 
 Use `--arm left` to change the default arm or `--hardware-agent-port` to change
 the local HTTP port for feedback and lease control. Launch with
@@ -185,31 +207,16 @@ Use `--hardware-agent-port` if you forwarded the agent to a different local
 port. On Windows, start the viewer first and use the same `python -m interface`
 command. Stop the Windows backend with Ctrl+C in its terminal.
 
-1. Enter a command and select **Preview for Baxter**. The preview starts from
-   the measured arm pose and plays in Rerun at 4× speed. Review the entire path,
-   including grasp and release. The saved RRD contains every sample and can
-   be opened for a complete replay.
-2. Select **Execute reviewed motion on Baxter** and confirm the scene and
-   workspace are ready. A preview can be used once and expires after three
-   minutes. If Baxter moved or the ROS agent restarted, prepare a new preview.
-3. Use **Stop Baxter command** to end the software run. After a run, verify the
-   real object poses and update the scene before making another preview.
-
-During execution, the controller sends the joint targets from the reviewed
-preview. Rerun draws Baxter from measured joint feedback and shows the
-**Right/Left hardware angles** and **Hardware tracking error** plots in the same
-recording. The planned joint samples and the measured responses share the
-timeline, including the acknowledgements received while settling each target.
-Object poses show the plan's predicted positions.
-
-Hardware preview accepts actions for the arm selected with `--arm`. The
-controller uses a 0.12 rad/s planned joint speed cap, checks fresh feedback,
-and waits for the electric gripper to acknowledge grasp and release. It checks
-modeled robot contacts and the configured TCP bounds. Verify clearance from
-the table, fixtures, obstacles and carried objects on the physical setup. Use
-the physical emergency stop for an immediate safety stop. On the first
-physical run, verify the ROS topics, gripper acknowledgements, calibration and
-stop behaviour.
+1. Optionally use **Copy Baxter pose to sim** to set the simulated starting pose.
+2. Enter the command and click **Simulate**. Review the saved run in Rerun.
+   **Preview** replays it locally as often as needed.
+3. Click **Execute on Baxter** once to replay it using the configured arm and electric gripper.
+   The adapter checks the measured start, joint limits, modeled contacts and calibrated
+   workspace. It schedules the saved targets by their relative timestamps and checks
+   gripper acknowledgements before leaving a grasp or release. If Baxter cannot follow
+   the saved motion or timing, the controller reports the failure.
+4. Use **Stop Baxter command** to end physical playback. Rerun shows measured
+   joint angles and tracking error during execution.
 
 Run `python -m tools.digital_twin.rerun_follow` in another terminal to see the
 measured arm recording alongside the simulated preview.
