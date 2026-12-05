@@ -5,7 +5,7 @@ from math import cos, isclose, isfinite, sin
 import re
 
 from motion.passive import PRIMITIVES
-from .directions import DIRECTIONS, directional_move, distance_m, requested_arm
+from .directions import DIRECTIONS, directional_move, distance_m, requested_arm, without_arm_suffix
 
 Choose = Callable[[dict, str, dict[str, str]], str]
 
@@ -505,7 +505,8 @@ def _plan_clause(scene, goal, max_steps):
     return _result("success", "Motion plan ready.", goal, actions, scene)
 
 
-def plan(scene: dict, command: str, choose: Choose, *, max_steps: int | None = None) -> dict:
+def plan(scene: dict, command: str, choose: Choose, *, max_steps: int | None = None,
+         respect_manipulation_arm: bool = False) -> dict:
     """Ground each clause to allowlisted primitives and scene object IDs."""
     if not isinstance(command, str) or not command.strip():
         raise ValueError("command must be a nonempty string")
@@ -514,14 +515,29 @@ def plan(scene: dict, command: str, choose: Choose, *, max_steps: int | None = N
     scene = validate_scene(scene)
     actions, goals = [], []
     for clause in CLAUSE_BREAK.split(command.strip()):
-        grounded = _ground_goal(scene, clause, choose)
+        arm = requested_arm(clause) if respect_manipulation_arm else None
+        grounded = _ground_goal(scene, without_arm_suffix(clause) if arm else clause, choose)
         if "status" in grounded:
             return grounded
         goal = grounded["goal"]
+        if arm:
+            relation = goal["relation"]
+            if relation in PRIMITIVES and PRIMITIVES[relation][0] != arm:
+                primitive = relation.removesuffix("_left").removesuffix("_right")
+                variant = "reach" if primitive == "reach" and arm == "right" else f"{primitive}_{arm}"
+                if variant not in PRIMITIVES:
+                    return _result("unsupported", f"The {primitive} motion is unavailable for the {arm} arm.")
+                goal["relation"] = variant
+            elif relation not in PRIMITIVES:
+                goal["arm"] = arm
         remaining = None if max_steps is None else max_steps - len(actions)
         result = _plan_clause(scene, goal, remaining)
         if result["status"] != "success":
             return result
+        if arm:
+            for action in result["actions"]:
+                if action["action"] == "pick_up":
+                    action["arm"] = arm
         goals.append(goal)
         actions.extend(result["actions"])
     goal = goals[0] if len(goals) == 1 else {"goals": goals}

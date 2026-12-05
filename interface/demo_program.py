@@ -51,7 +51,7 @@ def prepare_demo(plan, scene, model, snapshot):
         raise ValueError(f"The measured pose has a modeled Baxter collision between {contact[0]} and {contact[1]}.")
     trajectory = compile_trajectory(
         plan, scene, model, sample_hz=1 / PERIOD, joint_speed_limit_rad_s=MAX_JOINT_SPEED_RAD_S,
-        initial_positions_rad=initial, check_arm_segment=check_segment, cruise=True,
+        initial_positions_rad=initial, check_arm_segment=check_segment, cruise=True, auto_pickup_arm=True,
     )
     samples = trajectory["samples"]
     if len(samples) < 2:

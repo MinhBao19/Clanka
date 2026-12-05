@@ -467,7 +467,8 @@ class ControllerSession:
         command = command.strip()
         event = {"kind": "run", "command": command, "mode": mode, "decision": {"backend": mode}}
         try:
-            plan = plan_request(scene, command, mode, decision_log=event["decision"])
+            plan = plan_request(scene, command, mode, decision_log=event["decision"],
+                                respect_manipulation_arm=self._demo_arm_udp)
         except RuntimeError as exc:
             return {**event, "status": "error", "message": str(exc)}
         event.update(plan=plan, status=plan["status"], message=plan["message"])

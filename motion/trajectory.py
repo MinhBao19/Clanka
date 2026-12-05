@@ -25,6 +25,34 @@ class _Held:
     settle_at: np.ndarray | None = None
 
 
+class _RetryPickup(Exception):
+    def __init__(self, pickup_index, candidate, reason):
+        self.pickup_index = pickup_index
+        self.candidate = candidate
+        self.reason = reason
+
+
+def _held_sequence_options(actions, pickup_index, object_id):
+    specified_arm = None
+    drop = False
+    for index in range(pickup_index + 1, len(actions)):
+        action = actions[index]
+        if not isinstance(action, dict) or action.get("object_id") != object_id:
+            continue
+        kind = action.get("action")
+        if not isinstance(kind, str) or kind == "pick_up":
+            break
+        if kind not in PRIMITIVES and "arm" in action and specified_arm is None:
+            specified_arm = action["arm"]
+            if specified_arm not in SIDES:
+                raise ValueError(f"action {index}: {kind} arm must be left or right")
+        if kind in {"move_to", "release"} and action.get("purpose") == "drop":
+            drop = True
+        if kind in {"release", "move_relative"}:
+            break
+    return specified_arm, drop
+
+
 def _scene(scene):
     if not isinstance(scene, dict) or not isinstance(scene.get("objects"), list):
         raise ValueError("scene must contain an objects array")
@@ -293,13 +321,31 @@ def _segments(previous, end, start_tool, target, ticks, rate, *, cruise=False):
 def compile_trajectory(
     plan, scene, model: BaxterKinematics, *, sample_hz=30, command=None, profile=None,
     initial_positions_rad=None, initial_gripper_open=1.0, joint_speed_limit_rad_s=None,
-    check_segment=None, check_arm_segment=None, cruise=False,
+    check_segment=None, check_arm_segment=None, cruise=False, auto_pickup_arm=False,
 ):
     """Return sampled joint vectors for both arms.
 
     ``check_arm_segment(arm, passive_q, start_q, end_q)`` checks candidate
-    segments while keeping the virtual tabletop checks enabled.
+    segments while keeping the virtual tabletop checks enabled. Enable
+    ``auto_pickup_arm`` for demo plans that can retry a held-object sequence
+    with an alternate grasp for bottle drops or with the other available arm.
     """
+    pickup_overrides = {} if auto_pickup_arm else None
+    while True:
+        try:
+            return _compile_trajectory(
+                plan, scene, model, sample_hz, command, profile, initial_positions_rad,
+                initial_gripper_open, joint_speed_limit_rad_s, check_segment, check_arm_segment,
+                cruise, pickup_overrides,
+            )
+        except _RetryPickup as retry:
+            pickup_overrides.setdefault(retry.pickup_index, {})[retry.candidate] = retry.reason
+
+
+def _compile_trajectory(
+    plan, scene, model, sample_hz, command, profile, initial_positions_rad, initial_gripper_open,
+    joint_speed_limit_rad_s, check_segment, check_arm_segment, cruise, pickup_overrides,
+):
     if not isinstance(sample_hz, (int, float)) or not math.isfinite(sample_hz) or not 0 < sample_hz <= 250:
         raise ValueError("sample_hz must be in (0, 250]")
     if joint_speed_limit_rad_s is not None and (not math.isfinite(joint_speed_limit_rad_s) or joint_speed_limit_rad_s <= 0):
@@ -338,6 +384,24 @@ def compile_trajectory(
     samples, keyframes = [], []
     stopped = [0.0] * 7
     holds = {}
+    pickup_attempts = {}
+
+    def path_error(index, action, detail):
+        obj = action.get("object_id")
+        if action["action"] not in PRIMITIVES and obj in pickup_attempts:
+            pickup_index, candidate, has_alternate, failures = pickup_attempts[obj]
+            arm, tilted = candidate
+            grasp = "side grasp" if tilted else "standard grasp"
+            reason = f"{arm} arm, {grasp}, action {index}: {detail}"
+            if has_alternate:
+                return _RetryPickup(pickup_index, candidate, reason)
+            if failures:
+                both_arms = any(failed_arm != arm for failed_arm, _ in failures)
+                summary = (f"Neither arm found a complete path for {obj}" if both_arms
+                           else f"The {arm} arm could not find a complete path for {obj}")
+                details = ". ".join([*failures.values(), reason])
+                return MotionIKError(f"{summary}. Attempts: {details}.")
+        return MotionIKError(f"action {index} {detail}")
 
     def sample(index, action, phase, arm, q, qdot, target_pose, fk, locks=(), mode="ik"):
         held_objects = {side: hold.object_id for side, hold in holds.items()}
@@ -388,10 +452,31 @@ def compile_trajectory(
             arm = PRIMITIVES[kind][0]
         if action.get("arm", arm) != arm:
             raise ValueError(f"action {index}: {kind} uses the {arm} arm")
-        if check_segment is not None and arm != model.arm:
-            raise ValueError(f"action {index}: hardware preview requires the selected {model.arm} arm")
         if object_id is not None and (not isinstance(object_id, str) or object_id not in objects):
             raise ValueError(f"action {index}: unknown target object {object_id!r}")
+        side_grasp = False
+        if pickup_overrides is not None and kind == "pick_up" and holding_arm is None:
+            specified_arm, drop = _held_sequence_options(actions, index, object_id)
+            if forced_arm := action.get("arm", specified_arm):
+                available_arms = (forced_arm,)
+            else:
+                y = objects[object_id][1, 3]
+                preferred = "left" if y > 0 else "right" if y < 0 else model.arm
+                other = "right" if preferred == "left" else "left"
+                available_arms = tuple(side for side in (preferred, other) if side not in holds)
+                if not available_arms:
+                    raise ValueError(f"action {index}: both arms are already holding objects")
+            grasps = (False, True) if drop and items[object_id]["tag"] == "bottle" else (False,)
+            failures = pickup_overrides.get(index, {})
+            candidates = [(side, tilted) for side in available_arms for tilted in grasps
+                          if (side, tilted) not in failures]
+            if not candidates:
+                raise MotionIKError(f"No available arm found a complete path for {object_id}. "
+                                    + ". ".join(failures.values()))
+            arm, side_grasp = candidates[0]
+            pickup_attempts[object_id] = (index, candidates[0], len(candidates) > 1, failures)
+        if check_segment is not None and arm != model.arm:
+            raise ValueError(f"action {index}: hardware preview requires the selected {model.arm} arm")
         target_id = action.get("target_id")
         if target_id is not None and (not isinstance(target_id, str) or target_id not in objects):
             raise ValueError(f"action {index}: unknown target object {target_id!r}")
@@ -438,6 +523,7 @@ def compile_trajectory(
                     destination, hold.tool_from_object if hold else None,
                     check_segment=segment_check, initial_opening=grip[arm],
                     allow_pregrasp_detour=check_arm_segment is not None,
+                    **({"side_grasp": True} if side_grasp else {}),
                 )
             elif object_pose is None and kind.startswith("tilt"):
                 recording = clips()[kind][0]
@@ -447,7 +533,7 @@ def compile_trajectory(
                                               check_segment=segment_check, opening=grip[arm],
                                               floor_z=TOP_Z + 0.01 if check_segment is None else None)
         except MotionIKError as exc:
-            raise MotionIKError(f"action {index} {exc}") from exc
+            raise path_error(index, action, str(exc)) from exc
         if hold and kind not in {"move_to", "tilt_wrist", "return_upright", "release"}:
             hold.settle_at = None
         for step in solved:
@@ -456,7 +542,7 @@ def compile_trajectory(
             end_opening = opening if step.opening is None else step.opening
             mode = "recorded" if recording and step.locks else "keyframe" if step.locks else "ik"
             if segment_check is not None and not segment_check(previous, end, opening, end_opening):
-                raise MotionIKError(f"action {index} {kind}/{phase}: path failed physical workspace or contact checks")
+                raise path_error(index, action, f"{kind}/{phase}: path failed physical workspace or contact checks")
             velocity_limits = solver.velocity_limits
             if joint_speed_limit_rad_s is not None:
                 velocity_limits = np.minimum(velocity_limits, joint_speed_limit_rad_s)
@@ -468,7 +554,7 @@ def compile_trajectory(
                 achieved = solver.forward(q)
                 x, y, z = achieved[:3, 3]
                 if check_segment is None and X_LIMITS[0] < x < X_LIMITS[1] and Y_LIMITS[0] < y < Y_LIMITS[1] and z < TOP_Z:
-                    raise MotionIKError(f"action {index} {kind}/{phase}: tool path crosses the tabletop")
+                    raise path_error(index, action, f"{kind}/{phase}: tool path crosses the tabletop")
                 grip[arm] = opening + fraction * (end_opening - opening)
                 if kind == "move_relative" and phase == "transport":
                     # The virtual gripper constrains translation in scene axes.
@@ -476,9 +562,9 @@ def compile_trajectory(
                     moved = object_pose.copy()
                     moved[:3, 3] += desired[:3, 3] - contact[:3, 3]
                     if np.linalg.norm(achieved[:3, 3] - desired[:3, 3]) > solver.position_tolerance_m:
-                        raise MotionIKError(f"action {index} {kind}/{phase}: tool deviates from the object path")
+                        raise path_error(index, action, f"{kind}/{phase}: tool deviates from the object path")
                     if not _object_above_table(moved[:3, 3], *bounds):
-                        raise MotionIKError(f"action {index} {kind}/{phase}: object path crosses the tabletop")
+                        raise path_error(index, action, f"{kind}/{phase}: object path crosses the tabletop")
                     objects[object_id] = moved
                     poses = {**poses, object_id: moved.tolist()}
                 elif hold and kind != "move_relative":
@@ -492,6 +578,7 @@ def compile_trajectory(
                         objects[hold.object_id] = hold.settle_at.copy()
                         poses = {**poses, hold.object_id: hold.settle_at.tolist()}
                     holds.pop(arm, None)
+                    pickup_attempts.pop(object_id, None)
                     hold = None
                 sample(index, action, phase, arm, q, qdot, desired, achieved, step.locks, mode)
             previous = end

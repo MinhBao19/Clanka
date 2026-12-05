@@ -111,7 +111,8 @@ def _wrist_sweep(keyframe, model, current, start):
 
 
 def manipulation_steps(profile, action, solver, previous, tag, source, destination, tool_from_object, *,
-                       check_segment=None, initial_opening=1.0, allow_pregrasp_detour=False):
+                       check_segment=None, initial_opening=1.0, allow_pregrasp_detour=False,
+                       side_grasp=False):
     kind = action["action"]
     arm = solver.arm
     grasp = (_tool_grasp(profile, arm, tag) if tool_from_object is None
@@ -120,14 +121,31 @@ def manipulation_steps(profile, action, solver, previous, tag, source, destinati
     if not keyframes:
         raise ValueError(f"no keyframes for {kind}")
 
-    def solve(seed, orientation):
-        return _manipulation_steps(action, keyframes, solver, seed, source, destination, orientation,
+    def solve(seed, orientation, frames=keyframes, target=destination):
+        return _manipulation_steps(action, frames, solver, seed, source, target, orientation,
                                    check_segment, initial_opening)
+
+    if side_grasp and kind == "pick_up" and tag == "bottle":
+        orientation = grasp.copy()
+        pitch = -45 if arm == "left" else 45
+        orientation[:3, :3] = Rotation.from_euler("x", pitch, degrees=True).as_matrix() @ grasp[:3, :3]
+        return solve(previous, orientation)
 
     try:
         return solve(previous, grasp)
     except MotionIKError as error:
-        if not allow_pregrasp_detour or kind != "pick_up":
+        if not allow_pregrasp_detour:
+            raise
+        if kind == "move_to" and tag == "bottle" and action.get("purpose") == "drop":
+            # The round virtual bottle can turn about its own upright axis at
+            # the destination without changing its drop position or tilt.
+            upright = destination.copy()
+            heading = -120 if arm == "right" else 120
+            upright[:3, :3] = destination[:3, :3] @ Rotation.from_euler("z", heading, degrees=True).as_matrix()
+            travel = _xyz(keyframes[0].get("offset_m", [0, 0, 0]), "travel offset_m").copy()
+            travel[2] = max(travel[2], 0.08)
+            return solve(previous, grasp, [{**keyframes[0], "offset_m": travel}, *keyframes[1:]], upright)
+        if kind != "pick_up":
             raise
         failure = error
 
@@ -142,18 +160,28 @@ def manipulation_steps(profile, action, solver, previous, tag, source, destinati
         if check_segment(previous, waypoint, initial_opening, initial_opening):
             waypoints.append(waypoint)
 
-    # A virtual round bottle can be approached from different headings. Keep
-    # the chosen orientation through the entire grasp and record the result.
-    yaw_offsets = (0, 45, -45, 90, -90, 180) if tag == "bottle" else (0,)
-    for yaw in yaw_offsets:
+    approaches = [(keyframes, 0, 0)]
+    if tag == "bottle":
+        # Approach from the outward side when the default pregrasp is too
+        # close to the torso. The round virtual grasp also permits a tilt.
+        offset = _xyz(keyframes[0].get("offset_m", [0, 0, 0]), "pregrasp offset_m").copy()
+        offset[0] = abs(offset[0])
+        outward = [{**keyframes[0], "offset_m": offset}, *keyframes[1:]]
+        heading = -45 if arm == "right" else 45
+        approaches.extend([(outward, 0, 0), (outward, heading, 55)])
+        approaches.extend((keyframes, yaw, 0) for yaw in (45, -45, 90, -90, 180))
+
+    for frames, yaw, pitch in approaches:
         oriented = grasp.copy()
-        oriented[:3, :3] = Rotation.from_euler("z", yaw, degrees=True).as_matrix() @ grasp[:3, :3]
+        heading = Rotation.from_euler("z", yaw, degrees=True).as_matrix()
+        tilt = Rotation.from_euler("y", pitch, degrees=True).as_matrix()
+        oriented[:3, :3] = heading @ tilt @ grasp[:3, :3]
         for waypoint in waypoints:
-            if yaw == 0 and waypoint is None:
+            if frames is keyframes and yaw == 0 and waypoint is None:
                 continue
             seed = previous if waypoint is None else waypoint
             try:
-                steps = solve(seed, oriented)
+                steps = solve(seed, oriented, frames)
             except MotionIKError:
                 continue
             if waypoint is not None:

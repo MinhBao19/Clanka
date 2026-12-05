@@ -93,7 +93,10 @@ existing Rerun proxy. The controller is served on loopback.
 
 The UDP demo uses the default virtual tabletop scene and moves either or both
 physical Baxter arms along the simulated path. Gripper actions and object motion
-stay in the virtual scene. Long joint moves accelerate smoothly, cruise at up to
+stay in the virtual scene. For a pickup, the planner starts with the arm on the
+object's side and can retry the pickup and carry with the other arm. End a command
+with `using the right arm` or `using the left arm` to require a particular arm.
+Long joint moves accelerate smoothly, cruise at up to
 0.20 rad/s, then slow to a stop at the keyframe. Rerun follows physical feedback
 at wall-clock speed during these commands.
 

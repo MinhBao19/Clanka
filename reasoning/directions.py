@@ -57,9 +57,12 @@ def requested_arm(command):
     return match[1].lower() if match else None
 
 
+def without_arm_suffix(command):
+    return _ARM_SUFFIX.sub("", command.strip().rstrip(".!? "))
+
+
 def directional_move(command):
-    command = _ARM_SUFFIX.sub("", command.strip().rstrip(".!? "))
-    match = _MOVE.fullmatch(command)
+    match = _MOVE.fullmatch(without_arm_suffix(command))
     if match is None:
         return None
     return match["source"], match.lastgroup
