@@ -1,0 +1,34 @@
+detector:
+  type: yolo_world
+  model: yolov8s-worldv2.pt
+  device: auto
+  confidence: 0.25
+  iou: 0.5
+
+  # Enlarge small targets for inference while keeping boxes in camera pixels.
+  image_size: 768
+
+  classes:
+    - soda can
+    - beverage can
+    - aluminum drink can
+    - paper cup
+    - drinking glass
+    - plastic bottle
+    - coffee mug
+    - glass of soda
+    - tumbler glass
+
+  # Competing labels help keep lookalikes out of the tabletop observations.
+  ignore_classes:
+    - drinking glass
+    - plastic bottle
+    - coffee mug
+    - glass of soda
+    - tumbler glass
+
+  label_map:
+    soda can: soda_can
+    beverage can: soda_can
+    aluminum drink can: soda_can
+    paper cup: cup

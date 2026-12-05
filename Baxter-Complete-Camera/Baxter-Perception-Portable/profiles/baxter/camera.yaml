@@ -1,0 +1,8 @@
+camera:
+  id: baxter
+  source: "/cameras/head_camera/image"
+  width: 640
+  height: 400
+  fps: 25
+  backend: ros1
+

@@ -1,0 +1,13 @@
+camera:
+  id: workspace_camera
+
+  # 0 = default webcam
+  # 1 = secondary camera
+  # Can also be a video file or stream URL
+  source: 0
+
+  width: 1280
+  height: 720
+  fps: 30
+
+  backend: auto

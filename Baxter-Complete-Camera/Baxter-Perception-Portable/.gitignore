@@ -1,0 +1,23 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+
+build/
+dist/
+
+*.pt
+*.onnx
+*.tflite
+
+models/
+recordings/
+
+.env
+.vscode/
+
+# Legacy image and machine-specific package snapshot.
+/baxter-camera-v1.0.tar.gz
+/requirements-lock.txt
