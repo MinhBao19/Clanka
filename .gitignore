@@ -21,3 +21,13 @@ htmlcov/
 .idea/
 # Retain the imported release locally without tracking a duplicate application.
 /Baxter-Connect-v0.6.1-Portable-20261204-153649-20261204T045003Z-1-001/
+
+# Python packaging / test artefacts
+build/
+*.egg-info/
+.hypothesis/
+.tox/
+
+# Editors / OS
+.vscode/
+*.swp
