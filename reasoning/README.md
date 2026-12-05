@@ -23,8 +23,15 @@ The client appends `/v1/systemone`. Unset `TYPESAFE_BASE_URL` to use the default
 TypeSafe endpoint. Exported variables take precedence, and
 `TYPESAFE_JEV_MODEL` optionally selects the model.
 
+**Live ChatGPT** uses the OpenAI Responses API with one declared choice per
+decision. Set `OPENAI_API_KEY` in the shell or the repository's local `.env`
+and restart the demo server. The default is `gpt-5.4-mini`. Set `OPENAI_MODEL`
+to select another model that supports Structured Outputs. The demo keeps the
+API key on the server and sends the command, scene, and choices to OpenAI when
+you select this backend. JEV remains the CLI default.
+
 The browser preview can also open `reasoning/demo.html` directly to replay
-the bundled examples. Use the local server to plan new commands or use JEV.
+the bundled examples. Use the local server to plan new commands with any backend.
 
 Get the same structured result from the terminal:
 
@@ -32,6 +39,7 @@ Get the same structured result from the terminal:
 python3 -m reasoning plan --mode offline
 python3 -m reasoning plan --mode jev --scene reasoning/demo_scene.json \
   --command "Pour the bottle and can into the glass."
+python3 -m reasoning plan --mode openai --command "Put everything except the bottle into the bin."
 python3 -m reasoning plan --mode offline --command "Put the glass into the bin."
 python3 -m reasoning plan --mode offline --command "Move the glass and bottle and trash into the bin."
 python3 -m reasoning plan --mode offline --command "Put all other items into the trash bin."
@@ -55,7 +63,7 @@ The destination provides a reference pose, with optional geometric offsets
 measured in its local frame. For example, `placement_offset_m` puts the demo
 glass's origin above the coaster surface.
 
-JEV resolves the action, destination, and source objects. Commands can name
+The selected backend resolves the action, destination, and source objects. Commands can name
 sources, select every object other than the destination, describe a group
 such as all cans, or name items to exclude. Named sources execute in the
 command's order. Groups execute in scene order. The planner returns a

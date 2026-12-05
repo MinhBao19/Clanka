@@ -50,7 +50,7 @@ def test_cli_loads_provider_from_dotenv_and_respects_export(monkeypatch, tmp_pat
     (tmp_path / ".env").write_text(
         "TYPESAFE_API_KEY=file-credential\nTYPESAFE_BASE_URL='https://jevmodel.org'\n"
     )
-    cli.load_jev_env()
+    cli.load_provider_env()
     chooser = JevChooser()
 
     def open_request(request, **_kwargs):

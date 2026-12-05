@@ -254,6 +254,7 @@
                     <option value="preview">Bundled plan</option>
                     <option value="offline" hidden>Offline test chooser</option>
                     <option value="jev" hidden>Live JEV</option>
+                    <option value="openai" hidden>Live ChatGPT</option>
                   </select>
                 </label>
                 <button class="primary" type="submit" id="generate">Generate plan</button>
@@ -683,7 +684,8 @@
         moved = false;
         drawPositions();
         drawPlan();
-        setStatus(mode === "jev" ? "Waiting for JEV decisions…" : "Generating plan…");
+        const source = {preview:"Bundled plan",offline:"Offline test chooser",jev:"Live JEV",openai:"Live ChatGPT"}[mode];
+        setStatus(mode === "jev" || mode === "openai" ? `Waiting for ${source}…` : "Generating plan…");
         try {
           let response;
           if (mode === "preview") {
@@ -699,7 +701,6 @@
           }
           if (generation !== id) return;
           plan = response.status === "success" && Array.isArray(response.actions) ? response.actions : [];
-          const source = {preview:"Bundled plan",offline:"Offline test chooser",jev:"Live JEV"}[mode];
           el("source").textContent = source;
           const message = plan.length
             ? mode === "preview" ? "Bundled example ready." : "Plan verified in simulation."
@@ -753,8 +754,11 @@
         fetch("/api/demo").then(response => response.ok ? response.json() : null).then(data => {
           if (!data?.scene) return;
           el("mode").querySelector('[value="offline"]').hidden = false;
-          el("mode").querySelector('[value="jev"]').hidden = false;
-          el("mode").querySelector('[value="jev"]').disabled = !data.jev_available;
+          for (const [mode, available] of [["jev", data.jev_available], ["openai", data.openai_available]]) {
+            const option = el("mode").querySelector(`[value="${mode}"]`);
+            option.hidden = false;
+            option.disabled = !available;
+          }
           const initialScene = generation === 1 && !moved && !completed && !busy;
           if (initialScene) {
             scene = data.scene;

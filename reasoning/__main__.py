@@ -11,12 +11,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DEMO_COMMAND = "Move the glass to the coffee coaster."
-ENV_KEYS = {"TYPESAFE_API_KEY", "TYPESAFE_BASE_URL", "TYPESAFE_JEV_MODEL"}
+MODES = ("jev", "openai", "offline")
+ENV_KEYS = {"TYPESAFE_API_KEY", "TYPESAFE_BASE_URL", "TYPESAFE_JEV_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL"}
 MAX_REQUEST_BYTES = 64 * 1024
 
 
-def load_jev_env() -> None:
-    """Read only Jev settings from the checkout's dotenv file."""
+def load_provider_env() -> None:
+    """Read decision provider settings from the checkout's dotenv file."""
     path = HERE.parent / ".env"
     if not path.is_file():
         return
@@ -43,8 +44,12 @@ def plan_request(scene, command, mode) -> dict:
         from .jev import JevChooser
 
         choose = JevChooser()
+    elif mode == "openai":
+        from .openai import OpenAIChooser
+
+        choose = OpenAIChooser()
     else:
-        raise ValueError("mode must be offline or jev")
+        raise ValueError(f"mode must be one of {', '.join(MODES)}")
     result = plan(scene, command, choose)
     result["command"] = command.strip()
     result["mode"] = mode
@@ -72,6 +77,7 @@ class DemoHandler(BaseHTTPRequestHandler):
                 "scene": json.loads((HERE / "demo_scene.json").read_text()),
                 "command": DEMO_COMMAND,
                 "jev_available": bool(os.environ.get("TYPESAFE_API_KEY")),
+                "openai_available": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
             })
         else:
             self.send_json(HTTPStatus.NOT_FOUND, {"status": "error", "message": "Route not found."})
@@ -81,7 +87,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.NOT_FOUND, {"status": "error", "message": "Route not found."})
             return
 
-        # The loopback server can use a local Jev credential. Accept only
+        # The loopback server can use local provider credentials. Accept only
         # same-origin browser calls with a JSON request body.
         port = self.server.server_port
         origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
@@ -115,12 +121,12 @@ def main(argv=None) -> int:
     solve = commands.add_parser("plan", help="return a JSON action sequence")
     solve.add_argument("--scene", type=Path, default=HERE / "demo_scene.json")
     solve.add_argument("--command", default=DEMO_COMMAND)
-    solve.add_argument("--mode", choices=("jev", "offline"), default="jev")
+    solve.add_argument("--mode", choices=MODES, default="jev")
     serve = commands.add_parser("serve", help="serve the tabletop demo on loopback")
     serve.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
     try:
-        load_jev_env()
+        load_provider_env()
         if args.operation == "plan":
             scene = json.loads(args.scene.read_text())
             result = plan_request(scene, args.command, args.mode)

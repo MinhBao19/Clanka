@@ -1,13 +1,12 @@
 """System One-compatible Jev client for bounded planning decisions."""
 
-import json
 import math
 import os
 from collections.abc import Mapping
-from http.client import HTTPException
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import build_opener
+
+from ._http import NoRedirect, post_json
 
 
 _DEFAULT_BASE_URL = "https://api.typesafe.ai"
@@ -16,11 +15,6 @@ _QUESTION_ID = "decision"
 
 class JevError(RuntimeError):
     """Jev is unavailable or returned an answer the planner cannot use."""
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 class JevChooser:
@@ -41,7 +35,7 @@ class JevChooser:
         self._endpoint = urlunsplit(base_url._replace(path=base_url.path.rstrip("/") + "/v1/systemone"))
         self._model = model or os.getenv("TYPESAFE_JEV_MODEL") or "jev-latest"
         self._timeout = timeout
-        self._opener = build_opener(_NoRedirect())
+        self._opener = build_opener(NoRedirect())
 
     def __call__(self, context: dict, question: str, options: Mapping[str, str]) -> str:
         if not 2 <= len(options) <= 255:
@@ -58,28 +52,10 @@ class JevChooser:
                 }
             },
         }
-        request = Request(
-            self._endpoint,
-            data=json.dumps(body, allow_nan=False, separators=(",", ":")).encode(),
-            headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
-            method="POST",
+        payload = post_json(
+            self._opener, self._endpoint, body, api_key=self._api_key, timeout=self._timeout,
+            provider="Jev", error_type=JevError,
         )
-        try:
-            with self._opener.open(request, timeout=self._timeout) as response:
-                payload = json.load(response)
-        except HTTPError as exc:
-            exc.close()
-            raise JevError(f"Jev provider returned HTTP {exc.code}.") from None
-        except URLError as exc:
-            if isinstance(exc.reason, TimeoutError):
-                raise JevError("The Jev request timed out.") from None
-            raise JevError("The Jev endpoint is unreachable.") from None
-        except TimeoutError:
-            raise JevError("The Jev request timed out.") from None
-        except (OSError, HTTPException):
-            raise JevError("The Jev connection failed.") from None
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            raise JevError("The Jev provider returned invalid JSON.") from None
 
         try:
             answer = payload["answers"][_QUESTION_ID]
