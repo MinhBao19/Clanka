@@ -24,6 +24,17 @@ opening Firefox. The desktop panel uses `xprop` from `x11-utils`. Set
 `CLANKA_FIREFOX` to use a specific Firefox executable.
 Drag the strip at the top to move the window.
 
+To build smaller JavaScript and CSS assets, run from the repository root.
+
+```bash
+npm ci --prefix RobotSim/studio
+node interface/minify.mjs
+```
+
+The controller serves generated assets from `interface/build/` when their
+timestamps are at least as recent as the source files. Re-run the minifier
+after editing JavaScript or CSS to serve the new build.
+
 Run `python tools/desktop/install.py` to register the Ubuntu app entries for
 Clanka Controller and Rerun. Use `--port` if the controller uses a custom port.
 

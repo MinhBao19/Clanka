@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 from contextlib import closing
@@ -56,10 +57,12 @@ class ControllerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _send_file(self, path, content_type, *, filename=None):
+    def _send_file(self, path, content_type, *, filename=None, fallback=None):
         try:
             source = path.open("rb")
         except FileNotFoundError:
+            if fallback is not None:
+                return self._send_file(fallback, content_type, filename=filename)
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "File not found."})
             return
         with source:
@@ -68,6 +71,19 @@ class ControllerHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.end_headers()
             shutil.copyfileobj(source, self.wfile)
+
+    def _send_asset(self):
+        name, content_type = ASSETS[self.path]
+        source = HERE / name
+        if name in {"app.js", "style.css"}:
+            built = HERE / "build" / name
+            try:
+                metadata = built.stat()
+                if stat.S_ISREG(metadata.st_mode) and metadata.st_mtime_ns >= source.stat().st_mtime_ns:
+                    return self._send_file(built, content_type, fallback=source)
+            except FileNotFoundError:
+                pass
+        return self._send_file(source, content_type)
 
     def _send_recording(self, controller, recording_id):
         # The live file gets its manifest when the stream closes. Finalize a
@@ -118,8 +134,7 @@ class ControllerHandler(BaseHTTPRequestHandler):
         if self.path == "/api/state":
             self._send_json(HTTPStatus.OK, controller.state)
         elif self.path in ASSETS:
-            name, content_type = ASSETS[self.path]
-            self._send_file(HERE / name, content_type)
+            self._send_asset()
         elif recording := RECORDING_ROUTE.fullmatch(self.path):
             recording_id = int(recording["id"]) if recording["id"] else None
             if recording["name"] == RECORDING_NAME:
@@ -222,8 +237,7 @@ class PanelHandler(ControllerHandler):
         if not self._local_request():
             return
         if self.path in ASSETS:
-            name, content_type = ASSETS[self.path]
-            self._send_file(HERE / name, content_type)
+            self._send_asset()
         elif self.path == "/api/state" or RECORDING_ROUTE.fullmatch(self.path):
             if port := self.server.backend.port:
                 self._proxy(port, self.path)
