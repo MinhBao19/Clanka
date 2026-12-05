@@ -3,19 +3,20 @@
 import argparse
 import json
 import os
-import re
 import shutil
+import signal
 import subprocess
 import sys
+from contextlib import closing
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
 
 from motion.__main__ import VIEWER
 from reasoning.__main__ import HERE as REASONING_DIR, MAX_REQUEST_BYTES, load_provider_env
 
-from .session import ControllerSession
+from .session import BLUEPRINT_NAME, RECORDING_NAME, ControllerSession
 
 
 HERE = Path(__file__).resolve().parent
@@ -24,7 +25,6 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
-RECORDING = re.compile(r"/recordings/(\d{6,})/(trajectory\.(?:rrd|rbl))", re.ASCII)
 
 
 class ControllerHandler(BaseHTTPRequestHandler):
@@ -53,6 +53,27 @@ class ControllerHandler(BaseHTTPRequestHandler):
             self.end_headers()
             shutil.copyfileobj(source, self.wfile)
 
+    def _send_recording(self, controller):
+        # The live file gets its manifest when the stream closes. Finalize a
+        # downloadable copy while the viewer and file keep the same recording.
+        with TemporaryDirectory(prefix="clanka-download-") as directory:
+            snapshot = Path(directory) / RECORDING_NAME
+            env = os.environ.copy()
+            cli = Path(sys.executable).with_name("rerun")
+            if not env.get("RERUN_CLI") and os.access(cli, os.X_OK):
+                env["RERUN_CLI"] = str(cli)
+            try:
+                with controller.recording_access:
+                    subprocess.run(
+                        [VIEWER, "rrd", "merge", controller.output_dir / RECORDING_NAME, "-o", snapshot],
+                        env=env, check=True, capture_output=True,
+                    )
+            except (OSError, subprocess.SubprocessError) as exc:
+                self.log_error("Rerun download failed: %s", exc)
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Could not prepare the Rerun recording."})
+                return
+            self._send_file(snapshot, "application/octet-stream", filename=f"clanka-{RECORDING_NAME}")
+
     def _local_request(self):
         port = self.server.server_port
         hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
@@ -71,10 +92,11 @@ class ControllerHandler(BaseHTTPRequestHandler):
         elif self.path in ASSETS:
             name, content_type = ASSETS[self.path]
             self._send_file(HERE / name, content_type)
-        elif match := RECORDING.fullmatch(self.path):
-            revision, name = match.groups()
-            self._send_file(controller.output_dir / revision / name, "application/octet-stream",
-                            filename=f"clanka-{revision}-{name}")
+        elif self.path == f"/recordings/{RECORDING_NAME}":
+            self._send_recording(controller)
+        elif self.path == f"/recordings/{BLUEPRINT_NAME}":
+            self._send_file(controller.output_dir / BLUEPRINT_NAME, "application/octet-stream",
+                            filename=f"clanka-{BLUEPRINT_NAME}")
         else:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Route not found."})
 
@@ -147,9 +169,10 @@ def main(argv=None):
                 connect = subprocess.check_output([VIEWER, "--ensure"], text=True, timeout=45).strip()
             args.output_dir.mkdir(parents=True, exist_ok=True)
             output_dir = Path(mkdtemp(prefix="session-", dir=args.output_dir))
-            server.controller = ControllerSession(scene, arm=args.arm, output_dir=output_dir, connect_url=connect)
-            print(f"Baxter controller at http://127.0.0.1:{server.server_port}/", flush=True)
-            server.serve_forever()
+            with closing(ControllerSession(scene, arm=args.arm, output_dir=output_dir, connect_url=connect)) as controller:
+                server.controller = controller
+                print(f"Baxter controller at http://127.0.0.1:{server.server_port}/", flush=True)
+                server.serve_forever()
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -158,5 +181,10 @@ def main(argv=None):
     return 0
 
 
+def _interrupt(*_):
+    raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _interrupt)
     raise SystemExit(main())

@@ -32,7 +32,7 @@ class OpenAIChooser:
             raise OpenAIError("Set OPENAI_API_KEY to use live ChatGPT decisions.")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("OpenAI timeout must be positive and finite.")
-        self._model = (model or os.getenv("OPENAI_MODEL", "")).strip() or _DEFAULT_MODEL
+        self.model = (model or os.getenv("OPENAI_MODEL", "")).strip() or _DEFAULT_MODEL
         self._timeout = timeout
         self._opener = build_opener(NoRedirect())
 
@@ -41,7 +41,7 @@ class OpenAIChooser:
             raise OpenAIError(f"An OpenAI choice must have between 2 and {CHOICE_LIMIT} declared options.")
         decision = {"context": context, "question": question, "options": dict(options)}
         body = {
-            "model": self._model,
+            "model": self.model,
             "instructions": _INSTRUCTIONS,
             "input": json.dumps(decision, allow_nan=False, separators=(",", ":")),
             "store": False,

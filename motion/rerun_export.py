@@ -133,7 +133,7 @@ def _entity_part(name):
     return rr.escape_entity_path_part(str(name))
 
 
-def _axes(recording, path, length=0.06):
+def _axes(recording, path, length=0.06, *, static=True):
     recording.log(
         path,
         rr.Arrows3D(
@@ -141,7 +141,7 @@ def _axes(recording, path, length=0.06):
             colors=[(243, 102, 97), (113, 218, 163), (107, 168, 248)],
             radii=0.0025,
         ),
-        static=True,
+        static=static,
     )
 
 
@@ -289,23 +289,30 @@ def _events(recording, samples):
 
 
 def _controller_context(recording, controller, scene, time_s):
-    label = controller.get("operation") or controller.get("mode") or controller["kind"]
-    recording.send_recording_name(f"{controller['revision']} · {label.capitalize()}")
+    decision = controller.get("decision", {})
     document = {
-        "event": {key: value for key, value in controller.items() if key != "plan"},
+        "event": {key: value for key, value in controller.items() if key not in {"plan", "decision"}},
         "scene": scene,
     }
+    if decision:
+        document["decision"] = decision
     if "plan" in controller:
         document["plan"] = controller["plan"]
     recording.log(
         "metadata/controller",
         rr.TextDocument(json.dumps(document, indent=2, allow_nan=False), media_type="application/json"),
-        static=True,
     )
     recording.send_columns(
         "events/controller",
         indexes=_time([time_s]),
         columns=rr.TextLog.columns(text=[controller["message"]]),
+        strict=True,
+    )
+    model = decision.get("model") or controller.get("mode") or "—"
+    recording.send_columns(
+        "events/timeline/04_model",
+        indexes=_time([time_s]),
+        columns=rr.StateChange.columns(state=[model]),
         strict=True,
     )
 
@@ -341,13 +348,7 @@ def _sample_batch(recording, samples, link_poses, object_ids):
                  [s["locked_joints_rad"][name] for s in subset])
 
 
-def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
-                 blueprint_path: Path, connect_url: str | None = None, *, controller: dict | None = None):
-    """Write the trajectory recording and its blueprint, optionally mirroring to a viewer."""
-    samples = trajectory["samples"]
-    if not samples:
-        raise ValueError("cannot export a Rerun recording without trajectory samples")
-
+def _open_recording(recording_path, blueprint_path, connect_url, recording_id=None):
     recording_path = Path(recording_path)
     blueprint_path = Path(blueprint_path)
     if recording_path.resolve() == blueprint_path.resolve():
@@ -355,77 +356,174 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
     for destination in (recording_path, blueprint_path):
         destination.parent.mkdir(parents=True, exist_ok=True)
 
-    view = _blueprint(
-        trajectory["active_arm"], _fixed_ranges(samples, model), samples[0]["object_poses"],
-        show_controller=controller is not None,
-    )
-    view.save(APPLICATION_ID, blueprint_path)
-    stream = rr.RecordingStream(APPLICATION_ID, recording_id=uuid4() if controller is not None else None)
+    stream = rr.RecordingStream(APPLICATION_ID, recording_id=recording_id)
     sinks = [rr.FileSink(recording_path)]
     if connect_url:
         sinks.append(rr.GrpcSink(connect_url))
-    stream.set_sinks(*sinks)
     try:
-        stream.send_blueprint(view, make_active=bool(connect_url), make_default=True)
-        stream.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
-        stream.log(
-            "metadata/trajectory",
-            rr.TextDocument(json.dumps({
-                key: trajectory[key] for key in ("frame_id", "active_arm", "joint_names")
-            }, indent=2), media_type="application/json"),
-            static=True,
-        )
-        object_ids = []
-        for obj in scene["objects"]:
-            object_id = obj["object_id"]
-            object_ids.append(object_id)
-            path = f"world/objects/{_entity_part(object_id)}"
-            if object_id in trajectory.get("object_sizes_m", {}):
-                size = trajectory["object_sizes_m"][object_id]
-                size_source = trajectory["object_size_sources"][object_id]
-            else:
-                size, size_source = object_size_m(obj)
-            stream.log(path, rr.Points3D(
-                [[0, 0, 0]], radii=0.003, colors=[(232, 168, 82)],
-                labels=[f"{obj['tag']} · {object_id}"], show_labels=True,
-            ), rr.AnyValues(size_m=size, size_source=size_source), static=True)
-            vertices, triangles, colors = voxel_mesh(obj["tag"], size_m=size)
+        stream.set_sinks(*sinks)
+    except Exception:
+        stream.disconnect()
+        raise
+    return stream
+
+
+def _static_recording(stream, trajectory):
+    stream.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+    stream.log(
+        "metadata/trajectory",
+        rr.TextDocument(json.dumps({
+            key: trajectory[key] for key in ("frame_id", "active_arm", "joint_names")
+        }, indent=2), media_type="application/json"),
+        static=True,
+    )
+    for name in ("target", "achieved"):
+        _axes(stream, f"world/tool/{name}")
+    for arm in ARM_NAMES:
+        for item in ("positions", "velocities"):
             stream.log(
-                f"{path}/voxels",
-                rr.Mesh3D(vertex_positions=vertices, triangle_indices=triangles, vertex_colors=colors),
+                f"telemetry/baxter/{arm}/{item}",
+                rr.SeriesLines(names=trajectory["joint_names"][arm], colors=ARM_PALETTE),
                 static=True,
             )
-            _axes(stream, path, length=0.035)
-        for name, color, field in (
-            ("target", (241, 165, 82), "tool_target"),
-            ("achieved", (88, 194, 226), "tool_pose"),
-        ):
-            _axes(stream, f"world/tool/{name}")
-            if len(samples) > 1:
-                points = [np.asarray(sample[field])[:3, 3] for sample in samples]
-                stream.log(f"world/tool_paths/{name}", rr.LineStrips3D(
-                    [points], colors=[color], radii=0.002,
-                ), static=True)
-        for arm in ARM_NAMES:
-            for item in ("positions", "velocities"):
-                stream.log(
-                    f"telemetry/baxter/{arm}/{item}",
-                    rr.SeriesLines(names=trajectory["joint_names"][arm], colors=ARM_PALETTE),
-                    static=True,
-                )
+
+
+def _object_styles(trajectory, scene):
+    sizes = trajectory.get("object_sizes_m", {})
+    sources = trajectory.get("object_size_sources", {})
+    styles = {}
+    for obj in scene["objects"]:
+        object_id = obj["object_id"]
+        size, source = (sizes[object_id], sources[object_id]) if object_id in sizes else object_size_m(obj)
+        styles[object_id] = (obj["tag"], tuple(size), source)
+    return styles
+
+
+def _object_path(object_id):
+    return f"world/objects/{_entity_part(object_id)}"
+
+
+def _log_object(stream, object_id, style, *, static):
+    tag, size, source = style
+    path = _object_path(object_id)
+    stream.log(path, rr.Points3D(
+        [[0, 0, 0]], radii=0.003, colors=[(232, 168, 82)],
+        labels=[f"{tag} · {object_id}"], show_labels=True,
+    ), rr.AnyValues(size_m=size, size_source=source), static=static)
+    vertices, triangles, colors = voxel_mesh(tag, size_m=size)
+    stream.log(
+        f"{path}/voxels",
+        rr.Mesh3D(vertex_positions=vertices, triangle_indices=triangles, vertex_colors=colors),
+        static=static,
+    )
+    _axes(stream, path, length=0.035, static=static)
+
+
+def _tool_paths(stream, samples, *, static, clear=False):
+    for name, color, field in (
+        ("target", (241, 165, 82), "tool_target"),
+        ("achieved", (88, 194, 226), "tool_pose"),
+    ):
+        path = f"world/tool_paths/{name}"
+        if len(samples) > 1:
+            points = [np.asarray(sample[field])[:3, 3] for sample in samples]
+            stream.log(path, rr.LineStrips3D([points], colors=[color], radii=0.002), static=static)
+        elif clear:
+            stream.log(path, rr.Clear())
+
+
+def _log_samples(stream, samples, model, object_ids, commands, *, initialize):
+    _events(stream, samples)
+    _states(stream, samples, commands)
+    for start in range(0, len(samples), BATCH_SIZE):
+        batch = samples[start:start + BATCH_SIZE]
+        poses = _link_poses(model, batch)
+        if initialize and start == 0:
+            _static_robot(stream, model, set(poses[0]))
+        _sample_batch(stream, batch, poses, object_ids)
+
+
+class ControllerRecording:
+    """Append motion and scene revisions to one Rerun store and timeline."""
+
+    def __init__(self, recording_path: Path, blueprint_path: Path, connect_url: str | None = None):
+        self._recording_id = uuid4()
+        self._stream = _open_recording(recording_path, blueprint_path, connect_url, self._recording_id)
+        self._blueprint_path = blueprint_path
+        self._live = bool(connect_url)
+        self._next_time = 0.0
+        self._objects = None
+        self._has_tool_paths = False
+
+    def append(self, trajectory, scene, model, *, controller):
+        if not trajectory["samples"]:
+            raise ValueError("cannot append a Rerun recording without trajectory samples")
+        samples = [{**sample, "time_s": self._next_time + sample["time_s"]}
+                   for sample in trajectory["samples"]]
+        styles = _object_styles(trajectory, scene)
+        first = self._objects is None
+        previous = self._objects or {}
+        stream = self._stream
+        if first:
+            ranges = _fixed_ranges(samples, model)
+            # Session axes stay fixed as motion clips and scene objects are added.
+            ranges.update(position_error=(0., 0.6), orientation_error=(0., np.pi), plan=(-1.5, 64.5))
+            view = _blueprint(trajectory["active_arm"], ranges, samples[0]["object_poses"], show_controller=True)
+            view.save(APPLICATION_ID, self._blueprint_path)
+            stream.send_blueprint(view, make_active=self._live, make_default=True)
+            stream.send_recording_name(f"Controller · {self._recording_id.hex[:8]}")
+            _static_recording(stream, trajectory)
+
+        start = samples[0]["time_s"]
+        stream.set_time(TIMELINE, duration=start)
+        for object_id in previous.keys() - styles.keys():
+            path = _object_path(object_id)
+            stream.log(path, rr.Clear())
+            stream.log(f"{path}/voxels", rr.Clear())
+        for object_id, style in styles.items():
+            if style != previous.get(object_id):
+                _log_object(stream, object_id, style, static=False)
+        _tool_paths(stream, samples, static=False, clear=self._has_tool_paths)
+        _controller_context(stream, controller, scene, start)
         commands = trajectory.get("command_segments", [])
-        if controller is not None:
-            _controller_context(stream, controller, scene, samples[0]["time_s"])
-            if not commands and (command := controller.get("command")):
-                commands = [{"action_index": 0, "command": command}]
-        _events(stream, samples)
-        _states(stream, samples, commands)
-        for start in range(0, len(samples), BATCH_SIZE):
-            batch = samples[start:start + BATCH_SIZE]
-            poses = _link_poses(model, batch)
-            if start == 0:
-                _static_robot(stream, model, set(poses[0]))
-            _sample_batch(stream, batch, poses, object_ids)
+        if not commands and (command := controller.get("command")):
+            commands = [{"action_index": 0, "command": command}]
+        _log_samples(stream, samples, model, styles, commands, initialize=first)
+        stream.flush(timeout_sec=15)
+
+        self._objects = styles
+        self._has_tool_paths = len(samples) > 1
+        self._next_time = samples[-1]["time_s"] + 1 / trajectory.get("sample_hz", 30)
+
+    def close(self):
+        self._stream.disconnect()
+
+
+def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
+                 blueprint_path: Path, connect_url: str | None = None, *, controller: dict | None = None):
+    """Write the trajectory recording and its blueprint, optionally mirroring to a viewer."""
+    samples = trajectory["samples"]
+    if not samples:
+        raise ValueError("cannot export a Rerun recording without trajectory samples")
+    if controller is not None:
+        recording = ControllerRecording(recording_path, blueprint_path, connect_url)
+        try:
+            recording.append(trajectory, scene, model, controller=controller)
+        finally:
+            recording.close()
+        return
+
+    stream = _open_recording(recording_path, blueprint_path, connect_url)
+    try:
+        view = _blueprint(trajectory["active_arm"], _fixed_ranges(samples, model), samples[0]["object_poses"])
+        view.save(APPLICATION_ID, blueprint_path)
+        stream.send_blueprint(view, make_active=bool(connect_url), make_default=True)
+        _static_recording(stream, trajectory)
+        styles = _object_styles(trajectory, scene)
+        for object_id, style in styles.items():
+            _log_object(stream, object_id, style, static=True)
+        _tool_paths(stream, samples, static=True)
+        _log_samples(stream, samples, model, styles, trajectory.get("command_segments", []), initialize=True)
         stream.flush(timeout_sec=15)
     finally:
         stream.disconnect()

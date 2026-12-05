@@ -19,9 +19,12 @@ are configured. See the [decision model setup](../reasoning/README.md).
 
 The app streams to the shared `clanka` Rerun viewer on a graphical desktop.
 Rerun shows the robot, object poses and dimensions, joint data, tool targets,
-and command and action timelines. The Controller tab records edits, selected
-models, and command outcomes. The app links to the latest recording and
-blueprint. Each session stores its revision history in `recordings/interface/`.
+and timeline lanes for commands, actions, and the decision model. The
+Controller tab records scene edits and command outcomes. Each run includes
+the input scene, user command, decision prompts and choices, and action plan.
+Each controller instance appends to one recording and shares one blueprint.
+The app links to both files. Each session stores its recording, blueprint, and
+revision history in `recordings/interface/`.
 
 Use `--record-only` to save files without a viewer, `--scene` to start with
 another scene, `--arm left` to use the left arm, or `--connect` to target an

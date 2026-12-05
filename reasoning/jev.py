@@ -33,7 +33,7 @@ class JevChooser:
                 or base_url.username is not None or base_url.query or base_url.fragment):
             raise JevError("TYPESAFE_BASE_URL must be an HTTPS base URL without credentials, a query, or a fragment.")
         self._endpoint = urlunsplit(base_url._replace(path=base_url.path.rstrip("/") + "/v1/systemone"))
-        self._model = model or os.getenv("TYPESAFE_JEV_MODEL") or "jev-latest"
+        self.model = model or os.getenv("TYPESAFE_JEV_MODEL") or "jev-latest"
         self._timeout = timeout
         self._opener = build_opener(NoRedirect())
 
@@ -43,7 +43,7 @@ class JevChooser:
 
         body = {
             "state": context,
-            "model": self._model,
+            "model": self.model,
             "questions": {
                 _QUESTION_ID: {
                     "type": "choice",

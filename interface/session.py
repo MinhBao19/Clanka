@@ -7,11 +7,15 @@ from tempfile import TemporaryDirectory
 from threading import Lock
 
 from motion.kinematics import BaxterKinematics, MotionIKError
-from motion.rerun_export import export_rerun
+from motion.rerun_export import ControllerRecording
 from motion.trajectory import compile_trajectory
 from motion.voxels import object_size_m
 from reasoning.__main__ import MODES, plan_request
 from reasoning.planner import RELATION_FIELDS, validate_scene
+
+
+RECORDING_NAME = "controller.rrd"
+BLUEPRINT_NAME = "controller.rbl"
 
 
 def _normalize_scene(scene):
@@ -32,16 +36,27 @@ def _models():
 
 
 class ControllerSession:
-    """Manage a session's scene, robot pose, and Rerun recordings."""
+    """Manage a session's scene, robot pose, and Rerun recording."""
 
     def __init__(self, scene, *, arm: str, output_dir: Path, connect_url: str | None):
         self.output_dir = output_dir
         self.connect_url = connect_url
         self.operations = Lock()
+        self.recording_access = Lock()
         self.model = BaxterKinematics(arm)
         self.state = {"revision": -1}
         self._arm_state = None
-        self._publish(_normalize_scene(scene), {"kind": "scene", "status": "success", "message": "Scene ready."})
+        scene = _normalize_scene(scene)
+        self._recording = ControllerRecording(output_dir / RECORDING_NAME, output_dir / BLUEPRINT_NAME, connect_url)
+        try:
+            self._publish(scene, {"kind": "scene", "status": "success", "message": "Scene ready."})
+        except BaseException:
+            self._recording.close()
+            raise
+
+    def close(self):
+        with self.operations, self.recording_access:
+            self._recording.close()
 
     def _compile(self, actions, scene):
         start = self._arm_state or {"positions_rad": None, "gripper_open": 1.0}
@@ -59,12 +74,12 @@ class ControllerSession:
         with TemporaryDirectory(prefix=".pending-", dir=self.output_dir) as temp:
             staging = Path(temp)
             (staging / "trajectory.json").write_text(json.dumps(trajectory, allow_nan=False), encoding="utf-8")
-            export_rerun(
-                trajectory, scene if initial_scene is None else initial_scene, self.model,
-                staging / "trajectory.rrd", staging / "trajectory.rbl", self.connect_url,
-                controller=metadata,
-            )
-            staging.rename(self.output_dir / name)
+            with self.recording_access:
+                self._recording.append(
+                    trajectory, scene if initial_scene is None else initial_scene, self.model,
+                    controller=metadata,
+                )
+                staging.rename(self.output_dir / name)
         self._arm_state = trajectory["samples"][-1][self.model.arm]
         self.state = {
             "revision": revision,
@@ -72,8 +87,8 @@ class ControllerSession:
             "models": _models(),
             "rerun": {
                 "live": self.connect_url is not None,
-                "recording": f"/recordings/{name}/trajectory.rrd",
-                "blueprint": f"/recordings/{name}/trajectory.rbl",
+                "recording": f"/recordings/{RECORDING_NAME}",
+                "blueprint": f"/recordings/{BLUEPRINT_NAME}",
             },
             "last_event": {key: event[key] for key in ("kind", "status", "message")},
         }
@@ -125,9 +140,9 @@ class ControllerSession:
             raise ValueError("Enter a command.")
         command = command.strip()
         scene = self.state["scene"]
-        event = {"kind": "run", "command": command, "mode": mode}
+        event = {"kind": "run", "command": command, "mode": mode, "decision": {"backend": mode}}
         try:
-            plan = plan_request(scene, command, mode)
+            plan = plan_request(scene, command, mode, decision_log=event["decision"])
         except RuntimeError as exc:
             return self._publish(scene, {**event, "status": "error", "message": str(exc)})
         event.update(plan=plan, status=plan["status"], message=plan["message"])

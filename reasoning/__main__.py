@@ -33,7 +33,7 @@ def load_provider_env() -> None:
             os.environ[name] = value
 
 
-def plan_request(scene, command, mode) -> dict:
+def plan_request(scene, command, mode, *, decision_log=None) -> dict:
     from .planner import plan
 
     if mode == "offline":
@@ -50,7 +50,26 @@ def plan_request(scene, command, mode) -> dict:
         choose = OpenAIChooser()
     else:
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
-    result = plan(scene, command, choose)
+
+    decide = choose
+    if decision_log is not None:
+        steps = []
+        decision_log.update(backend=mode, model=getattr(choose, "model", "offline"), steps=steps)
+
+        def choose_and_record(context, question, options):
+            step = {
+                "stage": context["stage"],
+                "instructions": question,
+                "context": {key: value for key, value in context.items() if key not in ("stage", "scene", "command")},
+                "options": options,
+            }
+            steps.append(step)
+            selected = choose(context, question, options)
+            step["selected"] = selected
+            return selected
+
+        decide = choose_and_record
+    result = plan(scene, command, decide)
     result["command"] = command.strip()
     result["mode"] = mode
     return result
