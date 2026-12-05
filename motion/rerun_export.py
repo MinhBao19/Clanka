@@ -447,11 +447,12 @@ def _static_recording(stream, trajectory, *, deltas=False):
         centers=centers, sizes=sizes, colors=[(128, 106, 82)] + [(71, 79, 86)] * 4,
         fill_mode=rr.components.FillMode.Solid,
     ), static=True)
+    metadata = {key: trajectory[key] for key in ("frame_id", "active_arm", "joint_names")}
+    if not deltas and "object_size_sources" in trajectory:
+        metadata["object_size_sources"] = trajectory["object_size_sources"]
     stream.log(
         "metadata/trajectory",
-        rr.TextDocument(json.dumps({
-            key: trajectory[key] for key in ("frame_id", "active_arm", "joint_names")
-        }, indent=2), media_type="application/json"),
+        rr.TextDocument(json.dumps(metadata, indent=2), media_type="application/json"),
         static=True,
     )
     for name in ("target", "achieved"):
@@ -479,12 +480,11 @@ def _static_recording(stream, trajectory, *, deltas=False):
 
 def _object_styles(trajectory, scene):
     sizes = trajectory.get("object_sizes_m", {})
-    sources = trajectory.get("object_size_sources", {})
     styles = {}
     for obj in scene["objects"]:
         object_id = obj["object_id"]
-        size, source = (sizes[object_id], sources[object_id]) if object_id in sizes else object_size_m(obj)
-        styles[object_id] = (obj["tag"], tuple(size), source)
+        size = sizes[object_id] if object_id in sizes else object_size_m(obj)[0]
+        styles[object_id] = (obj["tag"], tuple(size))
     return styles
 
 
@@ -492,13 +492,24 @@ def _object_path(object_id):
     return f"world/objects/{_entity_part(object_id)}"
 
 
+def _object_size_path(object_id):
+    return f"telemetry/objects/{_entity_part(object_id)}/size_m"
+
+
 def _log_object(stream, object_id, style, *, static):
-    tag, size, source = style
+    tag, size = style
     path = _object_path(object_id)
     stream.log(path, rr.Points3D(
         [[0, 0, 0]], radii=0.003, colors=[(232, 168, 82)],
         labels=[f"{tag} · {object_id}"], show_labels=True,
-    ), rr.AnyValues(size_m=size, size_source=source), static=static)
+    ), static=static)
+    stream.log(f"{path}/bounds", rr.Boxes3D(
+        sizes=[size], centers=[[0, 0, 0]], colors=[(232, 168, 82, 185)],
+        fill_mode=rr.components.FillMode.MajorWireframe, radii=0.001,
+    ), static=static)
+    stream.log(_object_size_path(object_id), rr.Scalars(size), rr.SeriesLines(
+        names=["X", "Y", "Z"], interpolation_mode=rr.components.InterpolationMode.StepAfter,
+    ), static=static)
     vertices, triangles, colors = voxel_mesh(tag, size_m=size)
     stream.log(
         f"{path}/voxels",
@@ -614,8 +625,8 @@ class ControllerRecording:
         stream.set_time(TIMELINE, duration=np.timedelta64(round(time_s * 1e9), "ns"))
         for object_id in previous.keys() - styles.keys():
             path = _object_path(object_id)
-            stream.log(path, rr.Clear())
-            stream.log(f"{path}/voxels", rr.Clear())
+            stream.log(path, rr.Clear(recursive=True))
+            stream.log(_object_size_path(object_id), rr.Clear())
             self._last_values.pop(path, None)
             self._trail_positions.pop((OBJECT_TRAILS, object_id), None)
         for object_id, style in styles.items():

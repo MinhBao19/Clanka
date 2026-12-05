@@ -90,13 +90,20 @@ plots get a range computed once from the full recording.
 Scene props use object-local voxel meshes. Rerun animates each mesh with the
 same transform as its origin, axes, and `object_poses` in the trajectory JSON.
 The trajectory includes `object_sizes_m` and `object_size_sources`.
-Rerun logs `size_m` and `size_source` on each prop. The default sizes are full local
-X/Y/Z mesh bounds. When the input scene supplies `size_m`, the viewer scales
-the voxel shape to those extents while keeping its pose origin fixed.
+Rerun draws each prop's local XYZ extents as a wireframe box and logs them in
+metres at `/telemetry/objects/<id>/size_m`. Size estimates default to mesh
+bounds. When the input scene supplies `size_m`, the viewer scales the voxel
+shape to the same extents while keeping its pose origin fixed. The size source
+is available in the controller scene or standalone trajectory metadata.
 The simulated grasp captures the actual tool-to-object transform at attachment.
 On release, the replay publishes the placement pose from the action plan.
 
 ### Archetype inventory
+
+The controller export test checks for `Arrows3D`, `Boxes3D`, `Clear`,
+`Cylinders3D`, `LineStrips3D`, `Mesh3D`, `Points3D`, `RecordingInfo`, `Scalars`,
+`SeriesLines`, `StateChange`, `TextDocument`, `TextLog`, `Transform3D`, and
+`ViewCoordinates` in a recording that includes motion and an object deletion.
 
 Clanka uses the Rerun 0.45 SDK. The table lists its 54 built-in archetypes
 and the simulator data that could use them. Rows for sensors, maps, and file
@@ -115,9 +122,6 @@ imports apply when the corresponding input is available. [Rerun archetype refere
 | Camera video, synchronized frames and audio | `AssetAudio`, `AssetVideo`, `VideoFrameReference`, `VideoStream` |
 | GPS coordinates and outdoor tracks | `GeoLineStrings`, `GeoPoints` |
 | Captured ROS and MCAP data | `McapChannel`, `McapMessage`, `McapSchema`, `McapStatistics` |
-
-The exporter uses `AnyValues` for object dimensions and their source.
-Custom typed sets of fields can also use `DynamicArchetype`. [Rerun guide to custom archetypes](https://rerun.io/docs/logging-and-ingestion/data-model/archetypes)
 
 This is kinematic simulation. The built-in clips are representative keyframes,
 and attached props are replayed using the tool pose. Calibration, collision

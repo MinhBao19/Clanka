@@ -214,6 +214,12 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     recording, blueprint = tmp_path / "controller.rrd", tmp_path / "controller.rbl"
     reader = download_recording(interface, initial_recording, recording)
     assert reader.recordings()[0].recording_id == initial_id
+    columns = {name for chunk in reader.stream() for name in chunk.to_record_batch().schema.names}
+    assert {name.partition(":")[0] for name in columns if ":" in name} >= {
+        "Arrows3D", "Boxes3D", "Clear", "Cylinders3D", "LineStrips3D", "Mesh3D", "Points3D", "RecordingInfo",
+        "Scalars", "SeriesLines", "StateChange", "TextDocument", "TextLog", "Transform3D", "ViewCoordinates",
+    }
+    assert not {"size_m", "size_source"} & columns
     data = interface(deleted["rerun"]["blueprint"], raw=True)
     assert data.startswith(b"RRF2")
     blueprint.write_bytes(data)
@@ -234,6 +240,8 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
                        check=True, capture_output=True, timeout=10)
 
     coaster = "/world/objects/coaster_1"
+    coaster_bounds = f"{coaster}/bounds"
+    coaster_size = "/telemetry/objects/coaster_1/size_m"
     inactive_arm = "left" if arm == "right" else "right"
     inactive_positions = f"/telemetry/baxter/{inactive_arm}/positions"
     events = "/events/controller"
@@ -242,7 +250,9 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     metadata = "/metadata/controller"
     rows = recorded_rows(reader, {
         coaster: {"Clear:is_recursive", "Points3D:positions", "Transform3D:translation"},
-        f"{coaster}/voxels": {"Clear:is_recursive", "Mesh3D:vertex_positions"},
+        f"{coaster}/voxels": {"Mesh3D:vertex_positions"},
+        coaster_bounds: {"Boxes3D:centers", "Boxes3D:half_sizes", "Transform3D:translation"},
+        coaster_size: {"Clear:is_recursive", "Scalars:scalars", "SeriesLines:names"},
         positions: {"Scalars:scalars"},
         inactive_positions: {"Scalars:scalars"},
         events: {"TextLog:text"},
@@ -279,7 +289,15 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     ]
     for entity, geometry in ((coaster, "Points3D:positions"), (f"{coaster}/voxels", "Mesh3D:vertex_positions")):
         assert min(time for time, _ in rows[entity, geometry]) == 0
-        assert rows[entity, "Clear:is_recursive"] == [(deleted_time, [False])]
+    size = scene_object(initial, "coaster_1")["size_m"]
+    assert rows[coaster_bounds, "Boxes3D:centers"] == [(0, [[0, 0, 0]])]
+    [(bounds_time, [half_sizes])] = rows[coaster_bounds, "Boxes3D:half_sizes"]
+    assert bounds_time == 0 and [2 * value for value in half_sizes] == pytest.approx(size)
+    assert not rows[coaster_bounds, "Transform3D:translation"]
+    assert rows[coaster_size, "Scalars:scalars"] == [(0, size)]
+    assert rows[coaster_size, "SeriesLines:names"] == [(0, ["X", "Y", "Z"])]
+    assert rows[coaster, "Clear:is_recursive"] == [(deleted_time, [True])]
+    assert rows[coaster_size, "Clear:is_recursive"] == [(deleted_time, [False])]
     assert len(rows[coaster, "Transform3D:translation"]) == 1
     trails = rows[trail_entities[0], "LineStrips3D:labels"]
     part_time = next(time for time, labels in trails if "test_part" in labels)
