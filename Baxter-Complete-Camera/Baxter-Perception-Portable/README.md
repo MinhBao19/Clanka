@@ -56,10 +56,23 @@ to verify frame delivery from a terminal without a display. Webcam index 0 is
 the default. Use `./run.sh webcam camera --source 1` to try index 1, or pass a local
 video file to exercise the capture path without a camera.
 
-Detection uses several beverage-can descriptions and returns them all as
-`soda_can`. Glasses, bottles and mugs compete with the can labels during
-inference and are excluded from the output. The detector uses a 768-pixel
-inference size while keeping boxes in the original camera pixel coordinates. Use
+Paper cups are the primary target and appear first in detection output.
+The full-frame detector compares cups, cans, glasses, bottles and mugs at a
+768-pixel inference size. A separate suppression pass keeps a moving can
+eligible when a cup proposal overlaps it. All can designs use `soda_can`,
+and all boxes use the original camera pixel coordinates.
+
+The Baxter and webcam profiles check up to three ambiguous boxes from the
+current frame with the visual encoder from the existing CLIP weights. Each
+crop contains the object and a small margin, so a neighboring logo has little
+influence on the label. This check can correct a can label to `cup` or recover
+a weak can proposal. A crop-confirmed detection reports the verifier's class
+score. For a small red container that the full-frame pass missed, YOLO can
+inspect one 256-pixel close-up. The box must match the red region and win
+against cups, bottles and glasses. Both checks run on the current frame.
+
+Set `verify_cup_can_crops: false` in the active `detector.yaml` to compare
+the full-frame detector alone on the same clip. Use
 `./run.sh baxter detect --imgsz 640` if you need a faster preview on CPU.
 For moving cans, use bright, even light to reduce motion blur at capture.
 
@@ -97,9 +110,9 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 The automated tests use a local ROS protocol fixture. The second command
 checks a connected Baxter and requires an active head-camera publisher.
 
-A local before-and-after check used four can photos at several image sizes
+The earlier detector tuning check used four can photos at several image sizes
 with synthetic horizontal blur. A hit required a can box overlapping the
-labeled box by at least 0.5 IoU. The new profile detected 20 of 36 cans at
+labeled box by at least 0.5 IoU. That profile detected 20 of 36 cans at
 40 pixels tall or smaller (up from 2) and 15 of 28 frames with a moving can
 (up from 8). It also mislabeled 1 of 12 glass or blank frames (previously 0).
 Median CPU inference rose from 39 to 57 ms on the test host. These were
@@ -108,6 +121,28 @@ Photo sources: [Ossewa](https://commons.wikimedia.org/wiki/File:Coca-Cola_330ml_
 [些細な日常](https://commons.wikimedia.org/wiki/File:Coca-cola.jpg),
 [UndamagedGOODs](https://commons.wikimedia.org/wiki/File:Can_of_Coca-Cola_Y3000.jpg),
 and [Michael Thomas](https://commons.wikimedia.org/wiki/File:Pepsi_Can.jpg).
+
+With the cup-priority suppression update, moving-can replay improved from
+15/28 to 28/28 detections, and the encoded replay improved from 18/19 to 19/19.
+False can detections occurred in 1/30 no-can frames both before and after.
+Paper-cup hits were 10/12 in cup-only scenes and 11/12 in mixed scenes in both
+runs. The cup fixtures used photos by [Glane23](https://commons.wikimedia.org/wiki/File:Paper_cup.JPG)
+and [Janakiraman janaki](https://commons.wikimedia.org/wiki/File:Paper_tea_cup.jpg).
+
+The subsequent crop-verification check replayed 357 frames, including the
+four supplied camera screenshots, photo-derived variations and the moving-can
+clips. Coca-Cola hits rose from 76/142 to 89/142, paper-cup hits from 44/81 to
+55/81, and frames with a false can fell from 7/111 to 5/111 among scenes
+without cans. The moving sequence retained 28/28 hits. The red can from the
+supplied screenshot was recovered at 72 pixels tall in a size test. It still
+missed at 50, 36 and 24 pixels. These replays establish performance at known
+image sizes. A physical range in metres requires raw captures at measured
+distances.
+
+On a 54-frame subset with warmed models and eight CPU threads, median detector
+time per frame rose from 115 to 190 ms with verification enabled. The slowest
+5% of frames took at least 378 ms, up from 183 ms. Camera capture and display
+time are additional.
 
 ## Troubleshooting
 

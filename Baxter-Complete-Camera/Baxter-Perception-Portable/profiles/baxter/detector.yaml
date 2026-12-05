@@ -4,6 +4,8 @@ detector:
   device: auto
   confidence: 0.25
   iou: 0.5
+  primary_label: cup
+  verify_cup_can_crops: true
 
   # Enlarge small targets for inference while keeping boxes in camera pixels.
   image_size: 768
