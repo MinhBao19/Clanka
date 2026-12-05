@@ -215,11 +215,45 @@ class HardwareClient:
             raise RuntimeError("Invalid response from Baxter agent.")
         return result
 
-    def feedback(self, *, session=None):
+    def _read_snapshot(self):
         started = monotonic()
         state = self._request("/state")
-        transit = monotonic() - started
+        return state, monotonic() - started
+
+    def _check_joint_feedback(self, state, transit):
         age = state.get("feedback_age")
+        if type(age) not in (int, float) or not isfinite(age) or age < 0:
+            if rejected := state.get("last_joint_rejection"):
+                raise RuntimeError(f"Baxter agent rejected the joint sample. {rejected}")
+            raise RuntimeError("Baxter agent has no valid joint feedback timestamp.")
+        if age + transit >= MAX_AGE:
+            raise RuntimeError(f"Baxter joint feedback is stale. Sample age {age:.3f} s, round trip {transit:.3f} s.")
+        if (not isinstance(state.get("instance"), str) or type(state.get("sequence")) is not int
+                or state["sequence"] <= 0):
+            raise RuntimeError("Baxter agent did not report a valid feedback sequence.")
+        measured = state.get("positions")
+        if (not isinstance(measured, dict) or measured.keys() != self.names
+                or any(type(value) not in (int, float) or not isfinite(value) for value in measured.values())):
+            raise RuntimeError("Complete measured Baxter joint angles are required.")
+
+    def _check_joint_limits(self, state):
+        limits = state.get("limits")
+        if (not isinstance(limits, dict) or limits.keys() != self.names
+                or any(not isinstance(pair, list) or len(pair) != 2
+                       or not all(type(v) in (int, float) and isfinite(v) for v in pair)
+                       or not pair[0] < pair[1] for pair in limits.values())):
+            raise RuntimeError("Baxter must report its URDF joint limits.")
+
+    def preview_feedback(self):
+        """Read the measured start pose for a simulation-only preview."""
+        state, transit = self._read_snapshot()
+        self._check_joint_feedback(state, transit)
+        self._check_joint_limits(state)
+        return state
+
+    def feedback(self, *, session=None):
+        """Verify physical drive readiness before arming and during execution."""
+        state, transit = self._read_snapshot()
         if state.get("allow_motion") is not True:
             raise RuntimeError("The Baxter agent has motion disabled. Check whether it was started with --follow-only.")
         if state.get("ready") is not True:
@@ -228,19 +262,9 @@ class HardwareClient:
             if rejected := state.get("last_joint_rejection"):
                 detail = f"{detail}. Last rejected joint sample: {rejected}" if detail else str(rejected)
             raise RuntimeError(f"Baxter is inhibited. {detail}" if detail else "Baxter assembly or cuff feedback is not ready.")
-        if type(age) not in (int, float) or not isfinite(age) or age < 0:
-            raise RuntimeError("Baxter agent has no valid joint feedback timestamp.")
-        if age + transit >= MAX_AGE:
-            raise RuntimeError(f"Baxter joint feedback is stale. Sample age {age:.3f} s, round trip {transit:.3f} s.")
-        if (not isinstance(state.get("instance"), str) or type(state.get("sequence")) is not int
-                or state["sequence"] <= 0):
-            raise RuntimeError("Baxter agent did not report a valid feedback sequence.")
+        self._check_joint_feedback(state, transit)
         if state.get("session") != session or (session and state.get("fault")):
             raise RuntimeError(state.get("fault") or "Another Baxter drive session is active or the lease expired.")
-        measured = state.get("positions")
-        if (not isinstance(measured, dict) or measured.keys() != self.names
-                or any(type(value) not in (int, float) or not isfinite(value) for value in measured.values())):
-            raise RuntimeError("Complete measured Baxter joint angles are required.")
         grippers = state.get("grippers")
         grip = grippers.get(self.arm) if isinstance(grippers, dict) else None
         if not isinstance(grip, dict) or grip.get("usable") is not True:
@@ -255,12 +279,7 @@ class HardwareClient:
         if type(opening) not in (int, float) or not 0 <= opening <= 1:
             raise RuntimeError("Baxter did not report a valid gripper position.")
         if session is None:
-            limits = state.get("limits")
-            if (not isinstance(limits, dict) or limits.keys() != self.names
-                    or any(not isinstance(pair, list) or len(pair) != 2
-                           or not all(type(v) in (int, float) and isfinite(v) for v in pair)
-                           or not pair[0] < pair[1] for pair in limits.values())):
-                raise RuntimeError("Baxter must report its URDF joint limits.")
+            self._check_joint_limits(state)
             if (grip.get("ready") is not True or grip.get("moving") is not False
                     or grip.get("released") is not True or opening < 0.95):
                 raise RuntimeError("Start with the electric gripper fully open and stationary.")

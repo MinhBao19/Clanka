@@ -117,8 +117,11 @@ def test_calibration_from_three_measured_points(tmp_path):
         Calibration.load(path)
 
 
-def test_controller_preview_confirmation_and_stop(mock_baxter, tmp_path):
+@pytest.mark.parametrize("follow_only", [False, True])
+def test_controller_preview_confirmation_and_stop(mock_baxter, tmp_path, follow_only):
     port, _, state, events = mock_baxter
+    if follow_only:
+        state.update(allow_motion=False, ready=False, grippers={})
     scene = json.loads((ROOT / "reasoning" / "demo_scene.json").read_text(encoding="utf-8"))
     scene["frame_id"] = "test-table"
     scene["objects"][0]["transform"][0][3] = 0.55
@@ -151,6 +154,12 @@ def test_controller_preview_confirmation_and_stop(mock_baxter, tmp_path):
             assert rejected.value.code == 400 and not events
             running = request("/api/hardware/execute", review)
             assert running["hardware"]["running"]
+            if follow_only:
+                stopped = wait_for(get_preview)
+                assert stopped["last_event"]["status"] == "error"
+                assert "motion disabled" in stopped["last_event"]["message"]
+                assert not events
+                return
             wait_for(lambda: any(path == "/command" for path, _ in events))
             request("/api/hardware/stop", {"revision": running["revision"]})
             stopped = wait_for(get_preview)
@@ -193,4 +202,13 @@ def test_inhibited_feedback_names_the_failed_safety_check(mock_baxter):
     state.update(ready=False, readiness_issues=["Left lower-cuff feedback is missing or stale"])
     with pytest.raises(RuntimeError, match="Left lower-cuff feedback is missing or stale"):
         client.feedback()
+    assert not events
+
+
+def test_stale_joint_feedback_blocks_preview(mock_baxter):
+    port, model, state, events = mock_baxter
+    client = HardwareClient("right", model.joint_names_by_arm, port)
+    state.update(allow_motion=False, feedback_age=1.0)
+    with pytest.raises(RuntimeError, match="joint feedback is stale"):
+        client.preview_feedback()
     assert not events

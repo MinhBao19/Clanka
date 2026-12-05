@@ -115,9 +115,13 @@ port. This launch also works on Windows. Stop the Windows backend with Ctrl+C
 in its terminal.
 
 1. Enter a command and select **Preview for Baxter**. The preview starts from
-   the measured arm pose and plays in Rerun at 4× speed. Review the entire path.
+   fresh measured joint angles, models an open gripper, and plays in Rerun at
+   4× speed. It works with a follow-only agent and reads feedback without
+   sending robot commands. Review the entire path.
 2. Select **Execute reviewed motion on Baxter** and confirm the scene and
-   workspace are ready. A preview can be used once and expires after three
+   workspace are ready. The controller checks that the agent allows motion and
+   that Baxter and its electric gripper are ready before it requests a drive
+   session. A preview can be used once and expires after three
    minutes. If Baxter moved or the ROS agent restarted, prepare a new preview.
 3. Use **Stop Baxter command** to end the software run. After a run, verify the
    real object poses and update the scene before making another preview.

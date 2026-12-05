@@ -477,9 +477,9 @@ class ControllerSession:
         event = self._plan(payload, scene)
         if event["status"] != "success":
             return self._publish(scene, event)
-        snapshot = self._hardware.feedback()
+        snapshot = self._hardware.preview_feedback()
         program = prepare(event["plan"], scene, self.model, self._calibration, snapshot)
-        event.update(kind="hardware_preview", message="Hardware preview ready. Review the path in Rerun.")
+        event.update(kind="hardware_preview", message="Preview ready in Rerun. Hardware readiness is checked at execution.")
         return self._queue(program.trajectory, scene, scene, event, hardware=program)
 
     def hardware_execute(self, payload):
@@ -493,7 +493,7 @@ class ControllerSession:
             self._hardware_cancel.clear()
             revision = self.state["revision"] + 1
             scene = self.state["scene"]
-            event = {**preview.event, "kind": "hardware", "status": "running", "message": "Driving physical Baxter."}
+            event = {**preview.event, "kind": "hardware", "status": "running", "message": "Running the reviewed hardware command."}
             worker = Thread(target=self._execute_hardware, args=(preview.program, revision, scene, event),
                             name="clanka-hardware", daemon=True)
             self._hardware_worker = worker
