@@ -1,0 +1,771 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Baxter tabletop simulator</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f3f4ee;
+      --panel: #fcfcf8;
+      --ink: #1d2c22;
+      --muted: #546458;
+      --line: #d8ded3;
+      --green: #25533a;
+      --soft-green: #e8efe4;
+      --amber: #9b531c;
+      --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font: 15px/1.5 system-ui, -apple-system, sans-serif;
+    }
+    button, input, select { font: inherit; }
+    button, input, select, summary { outline-offset: 4px; }
+    button {
+      background: var(--panel);
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 8px 13px;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: var(--soft-green); }
+    button:disabled { opacity: .48; cursor: default; }
+    button.primary {
+      border-color: var(--green);
+      background: var(--green);
+      color: white;
+    }
+    button.primary:hover:not(:disabled) { background: #326749; }
+    .shell { max-width: 1310px; margin: auto; padding: 0 32px 48px; }
+    header {
+      min-height: 70px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--line);
+      gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 720; }
+    .brand-mark {
+      width: 25px;
+      height: 25px;
+      border-radius: 7px;
+      display: grid;
+      place-items: center;
+      background: var(--ink);
+      color: #eaefde;
+      font: 12px var(--mono);
+    }
+    .mode-label {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font: 12px/1.4 var(--mono);
+      white-space: nowrap;
+    }
+    h1 {
+      margin: 26px 0 20px;
+      font-size: clamp(29px, 4.4vw, 47px);
+      letter-spacing: -.055em;
+      line-height: 1.13;
+    }
+    h2, p { margin: 0; }
+    h2 { font-size: 17px; letter-spacing: -.02em; }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.9fr) minmax(300px, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+    .card {
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      overflow: hidden;
+      background: var(--panel);
+    }
+    .card-title, .scene-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 17px;
+    }
+    .frame, .object-id, .step-number, .step-count {
+      font: 12px/1.45 var(--mono);
+      color: var(--muted);
+    }
+    .workspace {
+      display: block;
+      width: 100%;
+      height: auto;
+      min-height: 205px;
+      max-height: min(49vh, 460px);
+      background: #e9eee2;
+      border-block: 1px solid var(--line);
+      user-select: none;
+    }
+    .object { touch-action: none; cursor: grab; }
+    .object:active { cursor: grabbing; }
+    .object.active { cursor: default; }
+    .object-shape { transition: transform .62s cubic-bezier(.2,.7,.2,1); }
+    .object.dragging .object-shape { transition: none; }
+    .object-body { transition: transform .48s ease, opacity .42s ease; }
+    .object.is-disposed { pointer-events: none; }
+    .is-disposed .object-body { opacity: 0; }
+    .is-disposed .object-label { opacity: 0; }
+    .gripper { opacity: 0; transition: opacity .25s; }
+    .is-held .gripper { opacity: 1; }
+    .glass-liquid, .surface-liquid { opacity: 0; transition: opacity .35s ease; }
+    .glass-liquid.visible, .surface-liquid.visible { opacity: .83; }
+    .object-contents { opacity: 0; transition: opacity .35s ease .15s; }
+    .object-contents.visible { opacity: 1; }
+    .pour-stream {
+      opacity: 0;
+      transition: opacity .3s ease, stroke-dashoffset .55s ease;
+      stroke-dasharray: 77;
+      stroke-dashoffset: 77;
+      pointer-events: none;
+    }
+    .pour-stream.visible { opacity: .9; stroke-dashoffset: 0; }
+    .object-label {
+      font: 15px system-ui, sans-serif;
+      font-weight: 700;
+      fill: var(--ink);
+      paint-order: stroke;
+      stroke: #e9eee2;
+      stroke-width: 4px;
+      stroke-linejoin: round;
+    }
+    .workspace-guide { font: 12px var(--mono); fill: var(--muted); }
+    .scene-tools { display: flex; flex-wrap: wrap; gap: 7px; }
+    .rail { display: grid; gap: 18px; }
+    .rail .card { padding: 15px 16px; }
+    .command { display: grid; gap: 12px; }
+    label { display: grid; gap: 5px; font-size: 13px; font-weight: 650; }
+    input, select {
+      width: 100%;
+      min-height: 40px;
+      padding: 7px 10px;
+      color: var(--ink);
+      background: white;
+      border: 1px solid #aebbad;
+      border-radius: 7px;
+    }
+    .generate-controls { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: end; gap: 8px; }
+    #status { color: var(--muted); font-size: 13px; }
+    #status.failure { color: var(--amber); }
+    .plan-title { display: flex; justify-content: space-between; align-items: center; }
+    ol { display: grid; gap: 7px; padding: 0; margin: 12px 0; list-style: none; max-height: 20rem; overflow-y: auto; }
+    .plan-step { display: grid; grid-template-columns: 30px 1fr; padding: 7px 9px; gap: 7px; align-items: center; border: 1px solid var(--line); border-radius: 7px; }
+    .plan-step.active { background: var(--soft-green); border-color: #84a18a; }
+    .action { font-weight: 650; }
+    #placement { font-size: 13px; color: var(--muted); }
+    details { margin-top: 11px; border-top: 1px solid var(--line); padding-top: 10px; }
+    summary { font-size: 13px; cursor: pointer; }
+    pre { max-height: 250px; overflow: auto; margin-bottom: 0; font: 12px/1.55 var(--mono); }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    @media (max-width: 790px) {
+      .layout { grid-template-columns: 1fr; }
+      .rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .shell { padding-inline: 16px; }
+    }
+    @media (max-width: 575px) {
+      .rail { grid-template-columns: 1fr; }
+      .mode-label { white-space: normal; }
+      .workspace { min-height: 185px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .object-shape, .object-body, .gripper, .glass-liquid, .surface-liquid, .object-contents, .pour-stream { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div class="brand"><span class="brand-mark" aria-hidden="true">B</span>Baxter</div>
+      <span class="mode-label" id="source">Bundled example</span>
+    </header>
+    <main>
+      <h1>Tabletop simulator</h1>
+      <div class="layout">
+        <section class="card" aria-labelledby="workspace-heading">
+          <div class="card-title">
+            <h2 id="workspace-heading">Workspace</h2>
+            <span id="frame" class="frame">base · metres</span>
+          </div>
+          <svg id="workspace" class="workspace" viewBox="0 0 740 450" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="workspace-heading workspace-description">
+            <desc id="workspace-description">Top view of the tabletop. Play the plan to see the objects move in the simulated workspace.</desc>
+            <defs>
+              <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+                <circle cx="1" cy="1" r="1" fill="#a0afa0" opacity=".55"/>
+              </pattern>
+            </defs>
+            <rect x="26" y="22" width="688" height="387" rx="13" fill="url(#grid)" stroke="#b9c5b5"/>
+            <path id="route" fill="none" stroke="#698975" stroke-width="1.6" stroke-dasharray="5 6"/>
+            <g id="items"></g>
+            <path id="pour-stream" class="pour-stream" fill="none" stroke="#247a98" stroke-width="4" stroke-linecap="round"/>
+            <path d="M44 395v-19m0 19h19m-22-15 3-4 3 4m12 12 4 3-4 3" fill="none" stroke="#556b5b" stroke-width="1.4"/>
+            <text x="66" y="400" class="workspace-guide">X</text>
+            <text x="40" y="371" class="workspace-guide">Y</text>
+            <text x="703" y="432" text-anchor="end" class="workspace-guide">Top view · drag to relocate</text>
+          </svg>
+          <div class="scene-controls">
+            <div class="scene-tools">
+              <button type="button" id="play" class="primary">Play plan</button>
+              <button type="button" id="step">Next step</button>
+              <button type="button" id="reset">Reset</button>
+            </div>
+            <span id="progress" class="step-count" aria-live="polite">0 / 3 steps</span>
+          </div>
+        </section>
+        <div class="rail">
+          <section class="card" aria-labelledby="command-heading">
+            <form id="form" class="command">
+              <h2 id="command-heading">Command</h2>
+              <label>Example
+                <select id="preset">
+                  <option value="place">Glass onto coaster</option>
+                  <option value="pourBottle">Bottle into glass</option>
+                  <option value="pourCan">Can into glass</option>
+                  <option value="pourBoth">Bottle and can into glass</option>
+                  <option value="drop">Trash into bin</option>
+                  <option value="binGlass">Glass into bin</option>
+                  <option value="binGroup">Glass, bottle, and trash into bin</option>
+                  <option value="binAll">All other items into bin</option>
+                  <option value="pourCoaster">Can onto coaster</option>
+                  <option value="" hidden>Custom command</option>
+                </select>
+              </label>
+              <label><span class="sr-only">Natural-language command</span>
+                <input id="command" type="text" required maxlength="500" value="Move the glass to the coffee coaster">
+              </label>
+              <div class="generate-controls">
+                <label>Decision source
+                  <select id="mode">
+                    <option value="preview">Bundled plan</option>
+                    <option value="offline" hidden>Offline test chooser</option>
+                    <option value="jev" hidden>Live JEV</option>
+                  </select>
+                </label>
+                <button class="primary" type="submit" id="generate">Generate plan</button>
+              </div>
+              <p id="status" role="status">Bundled glass-to-coaster plan ready.</p>
+            </form>
+          </section>
+          <section class="card" aria-labelledby="plan-heading">
+            <div class="plan-title"><h2 id="plan-heading">Action plan</h2><span id="object-count" class="frame"></span></div>
+            <ol id="actions"></ol>
+            <p id="placement">Drag objects to test a different arrangement.</p>
+            <details>
+              <summary>View plan JSON</summary>
+              <pre id="plan-json"></pre>
+            </details>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+  <script>
+    (() => {
+      const examples = {
+        place:{command:"Move the glass to the coffee coaster", sources:["glass_1"], target:"coaster_1", relation:"on"},
+        pourBottle:{command:"Pour the bottle into the glass", sources:["bottle_1"], target:"glass_1", relation:"poured_into"},
+        pourCan:{command:"Pour the can into the glass", sources:["can_1"], target:"glass_1", relation:"poured_into"},
+        pourBoth:{command:"Pour the bottle and can into the glass", sources:["bottle_1","can_1"], target:"glass_1", relation:"poured_into"},
+        drop:{command:"Drop the trash into the bin", sources:["trash_1"], target:"bin_1", relation:"inside"},
+        binGlass:{command:"Put the glass into the bin", sources:["glass_1"], target:"bin_1", relation:"inside"},
+        binGroup:{command:"Move the glass and bottle and trash into the bin", sources:["glass_1","bottle_1","trash_1"], target:"bin_1", relation:"inside"},
+        binAll:{command:"Put all other items into the trash bin", target:"bin_1", relation:"inside"},
+        pourCoaster:{command:"Pour the can onto the coffee coaster", sources:["can_1"], target:"coaster_1", relation:"poured_onto"}
+      };
+      const transform = (x, y, z) => [[1,0,0,x],[0,1,0,y],[0,0,1,z],[0,0,0,1]];
+      const exampleScene = {frame_id:"base", objects:[
+        {object_id:"glass_1", tag:"glass", transform:transform(.36,-.18,.05)},
+        {object_id:"coaster_1", tag:"coffee_coaster", transform:transform(.64,.16,.012),
+          placement_offset_m:[0,0,.05]},
+        {object_id:"bottle_1", tag:"bottle", transform:transform(.26,.19,.09)},
+        {object_id:"can_1", tag:"can", transform:transform(.49,.23,.06)},
+        {object_id:"trash_1", tag:"trash", transform:transform(.55,-.22,.025)},
+        {object_id:"bin_1", tag:"trash_bin", transform:transform(.72,-.13,.10)}
+      ]};
+      const el = id => document.getElementById(id);
+      const workspace = el("workspace");
+      const items = el("items");
+      const elements = new Map();
+      let scene = structuredClone(exampleScene);
+      let plan = [];
+      let placed = new Map();
+      let transfers = new Map();
+      let disposed = new Map();
+      let pouring = null;
+      let held = null;
+      let completed = 0;
+      let timer = null;
+      let playing = false;
+      let busy = false;
+      let moved = false;
+      let commandEdited = false;
+      let generation = 0;
+      let drag = null;
+
+      function object(id) { return scene.objects.find(item => item.object_id === id); }
+      function point(matrix) { return [82 + (matrix[0][3] - .1) / .7 * 584, 68 + (.44 - matrix[1][3]) / .88 * 298]; }
+      function position(id) { return placed.get(id) || object(id)?.transform; }
+      function kind(item) {
+        const tag = item.tag.toLowerCase();
+        if (/bin|trash_can|wastebasket/.test(tag)) return "bin";
+        if (/trash|rubbish|trash_item|wrapper|waste/.test(tag)) return "trash";
+        if (/coaster|tray|table|plate/.test(tag)) return "coaster";
+        if (/bottle/.test(tag)) return "bottle";
+        if (/can/.test(tag)) return "can";
+        return "glass";
+      }
+      function label(item) { return item.display_label || item.tag.replaceAll("_", " "); }
+      function pourPreposition(step) { return step.relation === "poured_onto" ? "onto" : "into"; }
+      function getAction(step) {
+        const target = object(step.target_id);
+        if (step.action === "move_to") {
+          if (step.purpose === "return") return "Return to starting position";
+          if (target && ["pour", "drop"].includes(step.purpose)) return "Move over " + label(target);
+          return "Move to location";
+        }
+        if (step.action === "release") {
+          if (step.purpose === "drop" && target) return "Release into " + label(target);
+          if (step.purpose === "return") return "Set down";
+          return "Release";
+        }
+        return {pick_up:"Pick up", release:"Release", tilt_wrist:"Tilt and pour",
+          return_upright:"Return upright"}[step.action] || step.action.replaceAll("_", " ");
+      }
+      function setStatus(text, failure = false) {
+        el("status").textContent = text;
+        el("status").classList.toggle("failure", failure);
+      }
+      function setRoute() {
+        const routes = plan.filter(step => step.action === "move_to" && step.purpose !== "return")
+          .flatMap(step => {
+            const from = object(step.object_id)?.transform;
+            const to = step.target_transform || object(step.target_id)?.transform;
+            return from && to ? ["M " + point(from).join(" ") + " L " + point(to).join(" ")] : [];
+          });
+        el("route").setAttribute("d", routes.join(" "));
+      }
+      function makeSvg(tag, attrs) {
+        const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+        return node;
+      }
+      function addObject(item) {
+        const group = makeSvg("g", {class:"object","data-object-id":item.object_id});
+        const shape = makeSvg("g", {class:"object-shape"});
+        const name = makeSvg("text", {class:"object-label",x:0,y:51,"text-anchor":"middle"});
+        const body = makeSvg("g", {class:"object-body"});
+        const objectKind = kind(item);
+        name.textContent = label(item);
+        if (objectKind === "coaster") {
+          body.append(
+            makeSvg("rect", {x:-29,y:-29,width:58,height:58,rx:11,fill:"#a78a63",stroke:"#70593d","stroke-width":1.7}),
+            makeSvg("rect", {x:-22,y:-22,width:44,height:44,rx:7,fill:"none",stroke:"#d6bd96","stroke-width":1.5}),
+            makeSvg("circle", {cx:0,cy:0,r:16,fill:"#ba9f76","fill-opacity":.8})
+          );
+        } else if (objectKind === "bottle") {
+          body.append(
+            makeSvg("path", {d:"M-9-27h18v12l8 7v33q0 4-4 4h-26q-4 0-4-4V-8l8-7Z",fill:"#4e8066",stroke:"#2b5140","stroke-width":2,"stroke-linejoin":"round"}),
+            makeSvg("rect", {x:-10,y:-32,width:20,height:7,rx:2,fill:"#243d2d"}),
+            makeSvg("rect", {x:-16,y:-1,width:32,height:18,rx:2,fill:"#d7e7c6"}),
+            makeSvg("path", {d:"M-7 12q0-7 7-9 7 3 7 9",fill:"none",stroke:"#689176","stroke-width":1.6})
+          );
+        } else if (objectKind === "can") {
+          body.append(
+            makeSvg("rect", {x:-21,y:-21,width:42,height:46,rx:8,fill:"#bd6948",stroke:"#7d4e3d","stroke-width":2}),
+            makeSvg("ellipse", {cy:-18,rx:21,ry:9,fill:"#e5e4d9",stroke:"#997363","stroke-width":1.5}),
+            makeSvg("rect", {x:-4,y:-20,width:8,height:6,rx:3,fill:"#796f64"}),
+            makeSvg("path", {d:"M-12 9h24m-17 6h10",fill:"none",stroke:"#eed3aa","stroke-width":2})
+          );
+        } else if (objectKind === "bin") {
+          body.append(
+            makeSvg("rect", {x:-33,y:-29,width:66,height:61,rx:12,fill:"#788184",stroke:"#49595b","stroke-width":2}),
+            makeSvg("rect", {x:-27,y:-24,width:54,height:46,rx:9,fill:"#35484c",stroke:"#a4b0ad","stroke-width":3}),
+            makeSvg("path", {d:"M-16 28h32",fill:"none",stroke:"#aab5b0","stroke-width":2,"stroke-linecap":"round"})
+          );
+        } else if (objectKind === "trash") {
+          body.append(
+            makeSvg("path", {d:"M-23 3l6-14 10-2 8-11 14 10 9 2-3 16 3 7-13 2-16 9-9-10Z",
+              fill:"#e9ddbc",stroke:"#8c805d","stroke-width":1.8,"stroke-linejoin":"round"}),
+            makeSvg("path", {d:"m-17-10 10 10 10-6 12-8M-7 0l2 11 11 6M3-6l6 13 11 2",fill:"none",
+              stroke:"#a89a7b","stroke-width":1.4})
+          );
+        } else {
+          body.append(
+            makeSvg("ellipse", {cx:4,cy:8,rx:26,ry:23,fill:"#244655","fill-opacity":.17}),
+            makeSvg("circle", {r:25,fill:"#d4e8e9",stroke:"#356873","stroke-width":2}),
+            makeSvg("circle", {r:18,fill:"#9bc3c9",stroke:"#66929a","stroke-width":1.5}),
+            makeSvg("path", {d:"M-11 -9 Q0 -18 11 -9",fill:"none",stroke:"#edf9f7","stroke-width":3,"stroke-linecap":"round"})
+          );
+        }
+        const liquid = makeSvg("circle", {class:"glass-liquid",r:16,fill:"#277b98"});
+        const spill = makeSvg("path", {class:"surface-liquid",d:"M-16-3Q-15-10-5-10Q3-14 13-8Q21-5 18 4Q17 11 6 10Q-4 15-13 8Q-20 4-16-3Z",
+          fill:"#277b98"});
+        const contentsMark = makeSvg("rect", {class:"object-contents",x:-11,y:-8,width:22,height:16,rx:5,
+          fill:"#e2cfa5",stroke:"#847956","stroke-width":1.4});
+        body.append(liquid, spill, contentsMark, makeSvg("path", {
+          class:"gripper",d:"M-24 -29h-11v58h11m48-58h11v58H24",
+          fill:"none",stroke:"#25533a","stroke-width":3,"stroke-linecap":"round","stroke-linejoin":"round"
+        }));
+        shape.append(body, name);
+        group.append(shape);
+        items.append(group);
+        group.addEventListener("pointerdown", event => beginDrag(event, item.object_id));
+        elements.set(item.object_id, {group, shape, body, name, liquid, spill, contentsMark, objectKind});
+      }
+      function drawScene() {
+        el("frame").textContent = scene.frame_id + " · metres";
+        el("object-count").textContent = scene.objects.length + (scene.objects.length === 1 ? " object" : " objects");
+        elements.clear();
+        items.replaceChildren();
+        const background = item => Number(["coaster","bin"].includes(kind(item)));
+        for (const item of [...scene.objects].sort((a,b) => background(b) - background(a))) addObject(item);
+        drawPositions();
+      }
+      function contentsOf(targetId) {
+        return [...disposed.entries()].filter(([, target]) => target === targetId)
+          .map(([itemId]) => label(object(itemId)));
+      }
+      function drawPositions() {
+        const stream = el("pour-stream");
+        let streamPath = "";
+        for (const [id, {group, shape, body, name, liquid, spill, contentsMark, objectKind}] of elements) {
+          const matrix = position(id);
+          let [x, y] = point(matrix);
+          const isHeld = id === held;
+          const lifted = isHeld ? 8 : 0;
+          const received = [...transfers.values()].filter(transfer => transfer.target_id === id);
+          const pouredIn = received.filter(transfer => pourPreposition(transfer) === "into").length;
+          const pouredOn = received.length > pouredIn;
+          const isDisposed = disposed.has(id);
+          let angle = 0;
+          if (pouring?.object_id === id && position(pouring.target_id)) {
+            const [targetX, targetY] = point(position(pouring.target_id));
+            const side = point(object(id).transform)[0] <= targetX ? -1 : 1;
+            if (Math.hypot(x - targetX, y - targetY) < 56) x = targetX + side * 56;
+            const distanceX = targetX - x;
+            const distanceY = targetY - y + lifted;
+            angle = Math.atan2(distanceX, -distanceY);
+            const outletX = x + 29 * Math.sin(angle);
+            const outletY = y - lifted - 29 * Math.cos(angle);
+            const midX = (outletX + targetX) / 2;
+            const midY = Math.min(outletY, targetY) - 12;
+            streamPath = `M ${outletX} ${outletY} Q ${midX} ${midY} ${targetX} ${targetY}`;
+          }
+          group.classList.toggle("is-held", isHeld);
+          group.classList.toggle("is-disposed", isDisposed);
+          if (isDisposed) group.setAttribute("aria-hidden", "true");
+          else group.removeAttribute("aria-hidden");
+          group.classList.toggle("active", playing || completed !== 0);
+          shape.style.transform = `translate(${x}px, ${y - lifted}px)${isHeld ? " scale(1.13)" : ""}`;
+          body.style.transform = isDisposed ? "scale(.45)" : `rotate(${angle}rad)`;
+          const contents = contentsOf(id);
+          liquid.classList.toggle("visible", pouredIn > 0);
+          liquid.setAttribute("r", pouredIn === 1 ? "12" : "16");
+          spill.classList.toggle("visible", pouredOn);
+          contentsMark.classList.toggle("visible", contents.length > 0);
+          const contentsLabel = contents.length > 1 ? contents.length + " objects" : contents[0];
+          name.textContent = label(object(id)) + (contentsLabel ? " · " + contentsLabel + " inside" : "");
+          const underlying = [...placed.entries()].some(([otherId, pose]) =>
+            otherId !== id && !disposed.has(otherId)
+              && Math.hypot(point(pose)[0] - x, point(pose)[1] - y) < 30
+          );
+          name.setAttribute("y", underlying && objectKind === "coaster" ? -39 : 51);
+        }
+        if (streamPath) stream.setAttribute("d", streamPath);
+        stream.classList.toggle("visible", Boolean(streamPath));
+        setRoute();
+      }
+      function drawPlan() {
+        const rows = plan.map((action, index) => {
+          const row = document.createElement("li");
+          row.className = "plan-step";
+          if (completed > 0 && completed - 1 === index) row.classList.add("active");
+          const number = document.createElement("span");
+          number.className = "step-number";
+          number.textContent = completed > index ? "✓" : String(index + 1).padStart(2, "0");
+          const text = document.createElement("div");
+          const verb = document.createElement("div");
+          verb.className = "action";
+          verb.textContent = getAction(action);
+          const ids = document.createElement("div");
+          ids.className = "object-id";
+          const destination = action.target_id === action.object_id ? null : action.target_id;
+          ids.textContent = [action.object_id, destination].filter(Boolean).join(" → ");
+          text.append(verb, ids);
+          row.append(number, text);
+          return row;
+        });
+        const actionList = el("actions");
+        const previousScroll = actionList.scrollTop;
+        actionList.replaceChildren(...rows);
+        actionList.scrollTop = completed ? previousScroll : 0;
+        const activeRow = rows[completed - 1];
+        if (activeRow) {
+          const height = activeRow.getBoundingClientRect().bottom - actionList.getBoundingClientRect().bottom;
+          if (height > 0) actionList.scrollTop += height;
+        }
+        el("plan-json").textContent = JSON.stringify(plan, null, 2);
+        el("progress").textContent = completed + " / " + plan.length + " steps";
+        el("play").textContent = playing ? "Pause" : (completed && completed === plan.length ? "Replay plan" : "Play plan");
+        el("play").disabled = busy || !plan.length;
+        el("step").disabled = busy || playing || !plan.length || completed >= plan.length;
+        el("generate").disabled = busy;
+        el("preset").disabled = busy;
+        el("command").disabled = busy;
+        const last = plan[completed - 1];
+        if (pouring) {
+          el("placement").textContent = "Pouring " + label(object(pouring.object_id)) + " "
+            + pourPreposition(pouring) + " " + label(object(pouring.target_id));
+        } else if (held) {
+          el("placement").textContent = "Gripper holding " + held;
+        } else if (completed === plan.length && last?.purpose === "drop") {
+          const contents = contentsOf(last.target_id);
+          const description = contents.length > 1 ? contents.length + " objects" : contents[0];
+          el("placement").textContent = "Gripper empty · " + description + " inside "
+            + label(object(last.target_id)) + (contents.length > 1 ? " (" + contents.join(", ") + ")" : "");
+        } else if (completed === plan.length && transfers.size) {
+          const transfer = [...transfers.values()].at(-1);
+          const target = label(object(transfer.target_id));
+          const source = transfers.size === 1 ? label(object(transfer.object_id)) : transfers.size + " sources";
+          el("placement").textContent = "Gripper empty · " + source + " poured " + pourPreposition(transfer) + " " + target;
+        } else if (completed && completed === plan.length && last?.action === "release") {
+          const xyz = position(last.object_id).slice(0, 3).map(row => row[3].toFixed(3));
+          el("placement").textContent = "Gripper empty · " + last.object_id + " at " + xyz.join(", ") + " m";
+        } else {
+          el("placement").textContent = "Drag objects to test a different arrangement.";
+        }
+      }
+      function stop() { clearTimeout(timer); playing = false; }
+      function reset() {
+        stop();
+        completed = 0;
+        placed = new Map();
+        transfers = new Map();
+        disposed = new Map();
+        pouring = null;
+        held = null;
+        drawPositions();
+        drawPlan();
+      }
+      function advance() {
+        const action = plan[completed];
+        if (!action) return;
+        if (action.action === "pick_up") held = action.object_id;
+        if (action.target_transform || action.action === "move_to") {
+          const destination = action.target_transform || position(action.target_id);
+          if (destination) placed.set(action.object_id, destination);
+        }
+        if (action.action === "tilt_wrist") {
+          pouring = action;
+          transfers.set(action.object_id, action);
+        } else if (action.action === "return_upright") {
+          pouring = null;
+        } else if (action.action === "release") {
+          if (action.purpose === "drop") disposed.set(action.object_id, action.target_id);
+          held = null;
+        }
+        completed += 1;
+        if (completed === plan.length) stop();
+        drawPositions();
+        drawPlan();
+      }
+      function tick() {
+        if (!playing) return;
+        advance();
+        if (playing) timer = setTimeout(tick, 900);
+      }
+      function beginDrag(event, id) {
+        if (busy || playing || completed !== 0 || event.button !== 0) return;
+        event.preventDefault();
+        const group = elements.get(id).group;
+        group.setPointerCapture(event.pointerId);
+        drag = {group, id, pointerId:event.pointerId, changed:false};
+        group.classList.add("dragging");
+      }
+      workspace.addEventListener("pointermove", event => {
+        if (drag?.pointerId !== event.pointerId) return;
+        const matrix = workspace.getScreenCTM();
+        if (!matrix) return;
+        const cursor = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+        const px = Math.max(97, Math.min(642, cursor.x));
+        const py = Math.max(81, Math.min(355, cursor.y));
+        const pose = object(drag.id).transform;
+        pose[0][3] = +(.1 + (px - 82) * .7 / 584).toFixed(4);
+        pose[1][3] = +(.44 - (py - 68) * .88 / 298).toFixed(4);
+        drag.changed = true;
+        if (!moved) {
+          moved = true;
+          plan = [];
+          drawPlan();
+        }
+        drawPositions();
+      });
+      function endDrag(event) {
+        if (drag?.pointerId !== event.pointerId) return;
+        const changed = drag.changed;
+        drag.group.classList.remove("dragging");
+        drag = null;
+        if (changed) setStatus("Scene changed. Generate a plan for the new arrangement.");
+      }
+      workspace.addEventListener("pointerup", endDrag);
+      workspace.addEventListener("pointercancel", endDrag);
+      workspace.addEventListener("lostpointercapture", endDrag);
+      function exampleKey(command) {
+        const normalized = command.trim().toLowerCase().replace(/[.!?]$/, "");
+        return Object.keys(examples).find(key => examples[key].command.toLowerCase() === normalized) || "";
+      }
+      function offsetPose(item, offset) {
+        const [x, y, z] = item.transform.slice(0, 3).map((row, i) => row[3] + offset[i]);
+        return transform(x, y, z);
+      }
+      function bundledPlan(command) {
+        const key = exampleKey(command);
+        if (!key) {
+          return {status:"unsupported", actions:[],
+            message:"Select a bundled example, or start the demo server to try custom commands."};
+        }
+        const {target, relation} = examples[key];
+        const sources = examples[key].sources ?? scene.objects
+          .filter(item => item.object_id !== target)
+          .map(item => item.object_id);
+        const destination = object(target);
+        const actions = sources.flatMap(object_id => {
+          const pick = {action:"pick_up", object_id};
+          const move = {action:"move_to", object_id, target_id:target};
+          const release = {action:"release", object_id, target_id:target};
+          if (relation === "on") return [
+            pick, {...move, target_transform:offsetPose(destination,destination.placement_offset_m)}, release
+          ];
+          if (relation === "inside") return [
+            pick, {...move, purpose:"drop", target_transform:offsetPose(destination,[0,0,.12])},
+            {...release, purpose:"drop", target_transform:offsetPose(destination,[0,0,0])}
+          ];
+          const upright = offsetPose(destination,[0,.055,.16]);
+          const tilted = structuredClone(upright);
+          const angle_rad = 2;
+          tilted[1][1] = Math.cos(angle_rad);
+          tilted[1][2] = -Math.sin(angle_rad);
+          tilted[2][1] = Math.sin(angle_rad);
+          tilted[2][2] = Math.cos(angle_rad);
+          return [
+            pick, {...move, purpose:"pour", relation, target_transform:upright},
+            {action:"tilt_wrist", object_id, target_id:target, relation, angle_rad, axis_object:[1,0,0],
+              target_transform:tilted},
+            {action:"return_upright", object_id, target_id:target, target_transform:upright},
+            {...move, purpose:"return", target_id:object_id, target_transform:object(object_id).transform},
+            {...release, purpose:"return", target_id:object_id}
+          ];
+        });
+        return {status:"success", actions};
+      }
+      async function generate() {
+        reset();
+        const id = ++generation;
+        const mode = el("mode").value;
+        const command = el("command").value.trim();
+        plan = [];
+        busy = true;
+        moved = false;
+        drawPositions();
+        drawPlan();
+        setStatus(mode === "jev" ? "Waiting for JEV decisions…" : "Generating plan…");
+        try {
+          let response;
+          if (mode === "preview") {
+            response = bundledPlan(command);
+          } else {
+            const reply = await fetch("/api/plan", {
+              method:"POST",
+              headers:{"Content-Type":"application/json"},
+              body:JSON.stringify({scene, command, mode})
+            });
+            response = await reply.json();
+            if (!reply.ok) throw new Error(response.message || response.error || "Plan request failed.");
+          }
+          if (generation !== id) return;
+          plan = response.status === "success" && Array.isArray(response.actions) ? response.actions : [];
+          const source = {preview:"Bundled plan",offline:"Offline test chooser",jev:"Live JEV"}[mode];
+          el("source").textContent = source;
+          const message = plan.length
+            ? mode === "preview" ? "Bundled example ready." : "Plan verified in simulation."
+            : response.message || "No actions needed.";
+          setStatus(message, response.status !== "success");
+        } catch (error) {
+          setStatus(error.message, true);
+        } finally {
+          if (generation === id) {
+            busy = false;
+            drawPositions();
+            drawPlan();
+          }
+        }
+      }
+      function invalidatePlan() {
+        plan = [];
+        reset();
+        setStatus("Generate a plan for this command.");
+      }
+      function applyPreset() {
+        const example = examples[el("preset").value];
+        if (!example || el("command").value === example.command) return;
+        commandEdited = true;
+        el("command").value = example.command;
+        invalidatePlan();
+      }
+      el("preset").addEventListener("input", applyPreset);
+      el("preset").addEventListener("change", applyPreset);
+      el("command").addEventListener("input", event => {
+        commandEdited = true;
+        el("preset").value = exampleKey(event.target.value);
+        invalidatePlan();
+      });
+      el("form").addEventListener("submit", event => {
+        event.preventDefault();
+        applyPreset();
+        generate();
+      });
+      el("play").addEventListener("click", () => {
+        if (playing) { stop(); drawPlan(); return; }
+        if (completed === plan.length) reset();
+        playing = true;
+        tick();
+      });
+      el("step").addEventListener("click", advance);
+      el("reset").addEventListener("click", reset);
+      drawScene();
+      generate();
+      if (location.protocol === "http:" || location.protocol === "https:") {
+        fetch("/api/demo").then(response => response.ok ? response.json() : null).then(data => {
+          if (!data?.scene) return;
+          el("mode").querySelector('[value="offline"]').hidden = false;
+          el("mode").querySelector('[value="jev"]').hidden = false;
+          el("mode").querySelector('[value="jev"]').disabled = !data.jev_available;
+          const initialScene = generation === 1 && !moved && !completed && !busy;
+          if (initialScene) {
+            scene = data.scene;
+            drawScene();
+          }
+          if (el("mode").value === "preview") el("mode").value = "offline";
+          el("mode").querySelector('[value="preview"]').hidden = true;
+          if (initialScene && !commandEdited) generate();
+        }).catch(() => {});
+      }
+    })();
+  </script>
+</body>
+</html>

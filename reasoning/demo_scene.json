@@ -1,0 +1,36 @@
+{
+  "frame_id": "base",
+  "objects": [
+    {
+      "object_id": "glass_1",
+      "tag": "glass",
+      "transform": [[1, 0, 0, 0.36], [0, 1, 0, -0.18], [0, 0, 1, 0.05], [0, 0, 0, 1]]
+    },
+    {
+      "object_id": "coaster_1",
+      "tag": "coffee_coaster",
+      "transform": [[1, 0, 0, 0.64], [0, 1, 0, 0.16], [0, 0, 1, 0.012], [0, 0, 0, 1]],
+      "placement_offset_m": [0, 0, 0.05]
+    },
+    {
+      "object_id": "bottle_1",
+      "tag": "bottle",
+      "transform": [[1, 0, 0, 0.26], [0, 1, 0, 0.19], [0, 0, 1, 0.09], [0, 0, 0, 1]]
+    },
+    {
+      "object_id": "can_1",
+      "tag": "can",
+      "transform": [[1, 0, 0, 0.49], [0, 1, 0, 0.23], [0, 0, 1, 0.06], [0, 0, 0, 1]]
+    },
+    {
+      "object_id": "trash_1",
+      "tag": "trash",
+      "transform": [[1, 0, 0, 0.55], [0, 1, 0, -0.22], [0, 0, 1, 0.025], [0, 0, 0, 1]]
+    },
+    {
+      "object_id": "bin_1",
+      "tag": "trash_bin",
+      "transform": [[1, 0, 0, 0.72], [0, 1, 0, -0.13], [0, 0, 1, 0.10], [0, 0, 0, 1]]
+    }
+  ]
+}
