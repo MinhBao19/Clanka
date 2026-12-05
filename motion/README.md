@@ -14,7 +14,7 @@ python3 -m reasoning plan --mode offline \
   --command "Pour the bottle and can into the glass." > /tmp/baxter-actions.json
 python3 -m motion --actions /tmp/baxter-actions.json \
   --scene reasoning/demo_scene.json --output /tmp/baxter-trajectory.json
-rerun /tmp/baxter-trajectory.rrd
+./tools/rerun/view.sh /tmp/baxter-trajectory.rrd
 ```
 
 The CLI accepts the reasoning response or its `actions` array. Scene poses and

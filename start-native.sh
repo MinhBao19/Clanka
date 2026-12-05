@@ -35,6 +35,7 @@ if [[ ! -x "$native_bin" ]]; then
 fi
 
 export PATH="$project_dir/tools/rerun/.venv/bin:$PATH"
+source "$project_dir/tools/rerun/graphics.sh"
 python - <<'PY'
 import socket
 with socket.socket() as sock:

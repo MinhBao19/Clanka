@@ -50,9 +50,14 @@ For the optional physical robot connection, see the
 [Baxter digital twin guide](../digital_twin/README.md).
 
 For planned joint motion, use the [motion compiler](../../motion/README.md).
-Open its recording in Rerun or pass
+Open its recording with `./tools/rerun/view.sh path/to/trajectory.rrd` or pass
 `--connect rerun+http://127.0.0.1:9877/proxy` to send its separate recording
 and blueprint to the native viewer.
+
+The repository launchers automatically use OpenGL for legacy Virtio GPU
+guests that expose VirGL without Vulkan support. On this configuration the
+launcher enables Mesa's float color-buffer extension so Rerun can use the
+accelerated adapter. Set `WGPU_BACKEND=vulkan` to select Vulkan explicitly.
 
 ## Latency changes
 
