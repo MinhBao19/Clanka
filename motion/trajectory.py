@@ -169,7 +169,8 @@ def _segments(previous, end, start_tool, target, opening, end_opening, ticks, ra
 
 def compile_trajectory(
     plan, scene, model: BaxterKinematics, *, sample_hz=30, profile=None, command=None,
-    initial_positions_rad=None, initial_gripper_open=1.0,
+    initial_positions_rad=None, initial_gripper_open=1.0, joint_speed_limit_rad_s=None,
+    check_segment=None,
 ):
     """Plan in the Baxter base frame and return positions and velocities per arm.
 
@@ -178,6 +179,11 @@ def compile_trajectory(
     """
     if not isinstance(sample_hz, (int, float)) or not math.isfinite(sample_hz) or not 0 < sample_hz <= 250:
         raise ValueError("sample_hz must be in (0, 250]")
+    velocity_limits = model.velocity_limits
+    if joint_speed_limit_rad_s is not None:
+        if not math.isfinite(joint_speed_limit_rad_s) or joint_speed_limit_rad_s <= 0:
+            raise ValueError("Joint speed limit must be finite and positive")
+        velocity_limits = np.minimum(velocity_limits, joint_speed_limit_rad_s)
     profile = json.loads(KEYFRAMES.read_text()) if profile is None else profile
     base, objects = _scene(scene)
     actions = _actions(plan)
@@ -272,12 +278,16 @@ def compile_trajectory(
             if not math.isfinite(duration) or duration <= 0 or not 0 <= end_grip <= 1:
                 raise ValueError(f"action {index} {phase}: invalid duration or gripper opening")
             try:
-                end = model.solve(target_pose, current, locked=locks)
+                if check_segment is None:
+                    end = model.solve(target_pose, current, locked=locks)
+                else:
+                    end = model.solve(target_pose, current, locked=locks,
+                                      accept=lambda candidate: check_segment(current, candidate, grip, end_grip))
             except MotionIKError as exc:
                 raise MotionIKError(f"action {index} {kind}/{phase} ({object_id}): {exc}") from exc
 
             # The peak derivative of the unit quintic is 1.875.
-            velocity_duration = 1.875 * np.max(np.abs(end - current) / model.velocity_limits)
+            velocity_duration = 1.875 * np.max(np.abs(end - current) / velocity_limits)
             ticks = math.ceil(max(duration, velocity_duration) * sample_hz)
             for tick, (q, qdot, desired, opening) in enumerate(
                 _segments(current, end, start_tool, target_pose, grip, end_grip, ticks, sample_hz), 1

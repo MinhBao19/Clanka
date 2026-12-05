@@ -68,7 +68,10 @@ main { padding-block: 0.52rem 0.7rem; }
 .command-panel, .scene-panel { padding: 0.58rem; }
 .command-heading { display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; margin-bottom: 0.4rem; }
 .command-panel h2 label { color: inherit; font: inherit; }
-.command-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.48rem; margin-top: 0.45rem; }
+.command-controls { display: flex; flex-wrap: wrap; gap: 0.48rem; margin-top: 0.45rem; }
+.command-controls select { flex: 1; min-width: 7rem; }
+#hardware-controls { margin-top: 0.65rem; }
+#hardware-plan { margin-bottom: 0.45rem; }
 .message { min-height: 2rem; padding: 0.38rem 0.16rem; color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
 .message[data-kind="success"] { color: var(--accent); }
 .message[data-kind="running"], .message[data-kind="stopped"] { color: #f6d38f; }

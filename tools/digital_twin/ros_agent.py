@@ -1,14 +1,14 @@
 #!/usr/bin/env python
 """Run with ROS's system Python (2.7/Kinetic or 3/Noetic), never Rerun's venv."""
 import argparse
+import json
 import signal
 import sys
 import threading
-import time
 import uuid
 import xml.etree.ElementTree as ET
 
-from core import ArmGate, JOINTS
+from core import ArmGate, JOINTS, positions
 from compat import BaseHTTPRequestHandler, ThreadingHTTPServer, finite, monotonic
 from http_util import authorized, read_json, reply, token
 
@@ -25,9 +25,49 @@ def urdf_limits(xml):
     return limits
 
 
+class ElectricGripper(object):
+    """Track fresh electric end-effector state and acknowledge each command."""
+    def __init__(self, publisher, message_type):
+        self.publisher = publisher
+        self.message_type = message_type
+        self.properties = None
+        self.state = None
+        self.received = float('-inf')
+        self.sequence = 0
+
+    def feedback(self, now):
+        state, properties = self.state, self.properties
+        if (state is None or properties is None or now - self.received >= 0.3
+                or properties.ui_type != properties.ELECTRIC_GRIPPER or state.id != properties.id
+                or not properties.controls_position or not properties.senses_grip
+                or not finite(state.position) or not 0 <= state.position <= 100):
+            return None
+        return dict(opening=state.position / 100.0,
+                    usable=(state.enabled == state.calibrated == state.STATE_TRUE
+                            and state.error == state.reverse == state.STATE_FALSE),
+                    ready=state.ready == state.STATE_TRUE,
+                    moving=state.moving != state.STATE_FALSE,
+                    gripping=state.gripping == state.STATE_TRUE,
+                    released=state.gripping == state.STATE_FALSE,
+                    command=state.command_sender)
+
+    def send(self, hardware_id, opening=None):
+        self.sequence = self.sequence % 0x7fffffff + 1
+        sender = 'clanka_' + uuid.uuid4().hex
+        message = self.message_type(
+            id=hardware_id, sender=sender, sequence=self.sequence,
+            command=self.message_type.CMD_STOP if opening is None else self.message_type.CMD_GO,
+            args='' if opening is None else json.dumps({'position': 100.0 * opening}),
+        )
+        self.publisher.publish(message)
+        return sender
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--follow-only', action='store_true', help='Disable physical commands')
+    parser.add_argument('--electric-gripper', choices=('left', 'right'), action='append', default=[],
+                        help='Enable calibrated electric gripper support on this limb')
     parser.add_argument('--port', type=int, default=8766)
     args = parser.parse_args()
     def terminate(_signum, _frame):
@@ -37,13 +77,17 @@ def main():
     # Delayed imports let core tests run without ROS or hardware.
     import rospy
     from sensor_msgs.msg import JointState
-    from baxter_core_msgs.msg import AssemblyState, DigitalIOState, JointCommand
+    from baxter_core_msgs.msg import (AssemblyState, DigitalIOState, EndEffectorCommand,
+                                      EndEffectorProperties, EndEffectorState, JointCommand)
     rospy.init_node('clanka_digital_twin', anonymous=False, disable_signals=True)
     if rospy.get_param('/use_sim_time', False):
         raise ValueError('Hardware agent requires /use_sim_time=false')
     gate = ArmGate(urdf_limits(rospy.get_param('/robot_description')), not args.follow_only)
     instance = uuid.uuid4().hex
     sequence = [0]
+    grippers = {}
+    gripper_command = [None]
+    last_joints = [None]
 
     def joints(msg):
         try:
@@ -64,35 +108,125 @@ def main():
             # Unknown/non-zero states also inhibit motion.
             gate.cuff[side] = (msg.state != 0, monotonic())
 
+    def gripper_state(msg, gripper):
+        with gate.lock:
+            gripper.state, gripper.received = msg, monotonic()
+
+    def gripper_properties(msg, gripper):
+        with gate.lock:
+            gripper.properties = msg
+
     rospy.Subscriber('/robot/joint_states', JointState, joints, queue_size=1, tcp_nodelay=True)
     rospy.Subscriber('/robot/state', AssemblyState, assembly, queue_size=1, tcp_nodelay=True)
     publishers = {}
     for side in ('left', 'right'):
         rospy.Subscriber('/robot/digital_io/' + side + '_lower_cuff/state', DigitalIOState,
                          cuff, callback_args=side, queue_size=1, tcp_nodelay=True)
-        publishers[side] = rospy.Publisher('/robot/limb/' + side + '/joint_command',
-                                           JointCommand, queue_size=1, tcp_nodelay=True)
+        if not args.follow_only:
+            publishers[side] = rospy.Publisher('/robot/limb/' + side + '/joint_command',
+                                               JointCommand, queue_size=1, tcp_nodelay=True)
+            if side in args.electric_gripper:
+                name = '/robot/end_effector/' + side + '_gripper/'
+                gripper = ElectricGripper(rospy.Publisher(name + 'command', EndEffectorCommand, queue_size=1),
+                                          EndEffectorCommand)
+                grippers[side] = gripper
+                rospy.Subscriber(name + 'state', EndEffectorState, gripper_state,
+                                 callback_args=gripper, queue_size=1, tcp_nodelay=True)
+                rospy.Subscriber(name + 'properties', EndEffectorProperties, gripper_properties,
+                                 callback_args=gripper, queue_size=1, tcp_nodelay=True)
 
     def publish(values):
         for side, publisher in publishers.items():
-            names = [n for n in JOINTS if n.startswith(side + '_')]
-            publisher.publish(JointCommand(mode=JointCommand.POSITION_MODE,
-                                            names=names, command=[values[n] for n in names]))
+            names = [n for n in JOINTS if n.startswith(side + '_') and n in values]
+            if names:
+                publisher.publish(JointCommand(mode=JointCommand.POSITION_MODE,
+                                                names=names, command=[values[n] for n in names]))
+
+    def halt(now):
+        gate.stop()
+        output, last_joints[0] = last_joints[0], None
+        pending, gripper_command[0] = gripper_command[0], None
+        try:
+            if output is not None and gate.ready(now):
+                publish({name: gate.actual[name] for name in output})
+        finally:
+            if pending is not None:
+                gripper, hardware_id = pending
+                gripper.send(hardware_id)
 
     stopped = threading.Event()
 
     def control():
-        was_driving = False
         while not stopped.wait(0.02) and not rospy.is_shutdown():
             with gate.lock:
                 now = monotonic()
-                output = gate.output(now)
-                if output is not None:
-                    publish(output)
-                elif was_driving and gate.ready(now):
-                    # Stop pursuing the previous position target on timeout/disarm.
-                    publish(gate.actual)
-                was_driving = output is not None
+                try:
+                    if gate.arm:
+                        grip = grippers[gate.arm].feedback(now)
+                        if not grip or not grip['usable']:
+                            gate.fault = 'Electric gripper feedback lost or gripper unavailable'
+                            halt(now)
+                    output = gate.output(now)
+                    if output is not None:
+                        last_joints[0] = output
+                        publish(output)
+                    elif last_joints[0] is not None or gripper_command[0] is not None:
+                        halt(now)
+                except Exception as error:
+                    gate.fault = 'ROS command failed: ' + str(error)
+                    try:
+                        halt(now)
+                    except Exception as stop_error:
+                        rospy.logerr(str(stop_error))
+
+    def arm_drive(body, now):
+        arm = body.get('arm')
+        if arm is not None:
+            if arm not in ('left', 'right') or arm not in grippers or body.get('instance') != instance:
+                raise ValueError('The requested Baxter instance and electric gripper are required')
+            if not gate.ready(now):
+                raise ValueError('Fresh Baxter joint feedback is required')
+            expected = positions(body['positions'], gate.limits, complete=True)
+            if any(abs(gate.actual[name] - value) > 0.02 for name, value in expected.items()):
+                raise ValueError('Baxter moved since the preview')
+            grip = grippers[arm].feedback(now)
+            if (not grip or not grip['usable'] or not grip['ready'] or grip['moving']
+                    or not grip['released'] or grip['opening'] < 0.95):
+                raise ValueError('The electric gripper must be ready and open')
+        elif gate.session and not gate.arm and gate.allow_motion and gate.ready(now):
+            halt(now)
+        session = uuid.uuid4().hex
+        gate.begin(session, now, arm=arm)
+        return {'session': session}
+
+    def stop_drive(body, now):
+        if gate.session and (gate.arm or 'session' in body) and body.get('session') != gate.session:
+            raise ValueError('Drive session changed')
+        halt(now)
+        return {'accepted': True}
+
+    def command_drive(body, now):
+        opening = body.get('gripper_open')
+        if opening is not None:
+            if not gate.arm or type(opening) not in (int, float) or opening not in (0, 1):
+                raise ValueError('Gripper command requires an armed limb and an open or close target')
+            gripper = grippers[gate.arm]
+            grip = gripper.feedback(now)
+            if not grip or not grip['usable'] or not grip['ready'] or grip['moving']:
+                raise ValueError('Electric gripper is unavailable or moving')
+        gate.command(body['positions'], body['session'], now)
+        result = {'accepted': True}
+        if opening is not None:
+            gripper_command[0] = (gripper, gripper.state.id)
+            try:
+                result['gripper_command'] = gripper.send(gripper.state.id, opening)
+            except Exception:
+                gate.fault = 'ROS gripper command failed'
+                halt(now)
+                raise
+        return result
+
+    actions = {'/arm': arm_drive, '/command': command_drive, '/stop': stop_drive}
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -109,30 +243,29 @@ def main():
                 return reply(self, 404, {'error': 'Unknown route'})
             with gate.lock:
                 now = monotonic()
-                reply(self, 200, dict(instance=instance, sequence=sequence[0],
+                state = dict(instance=instance, sequence=sequence[0],
                     positions=gate.actual, limits=gate.limits, ready=gate.ready(now),
                     feedback_age=now - gate.feedback_at if gate.actual else None,
-                    allow_motion=gate.allow_motion, session=gate.session, fault=gate.fault))
+                    allow_motion=gate.allow_motion, session=gate.session, fault=gate.fault,
+                    grippers={side: grip.feedback(now) for side, grip in grippers.items()})
+            reply(self, 200, state)
 
         def do_POST(self):
             if not authorized(self, secret):
                 return reply(self, 401, {'error': 'Unauthorized'})
+            operation = actions.get(self.path)
+            if operation is None:
+                return reply(self, 404, {'error': 'Unknown route'})
             try:
                 body = read_json(self)
                 with gate.lock:
-                    if self.path == '/arm':
-                        session = uuid.uuid4().hex
-                        gate.begin(session, monotonic())
-                        return reply(self, 200, {'session': session})
-                    if self.path == '/stop':
-                        gate.stop()
-                    elif self.path == '/command':
-                        gate.command(body['positions'], body['session'], monotonic())
-                    else:
-                        return reply(self, 404, {'error': 'Unknown route'})
-                reply(self, 200, {'accepted': True})
+                    result = operation(body, monotonic())
             except (ValueError, KeyError) as error:
-                reply(self, 409, {'error': str(error)})
+                return reply(self, 409, {'error': str(error)})
+            except Exception as error:
+                rospy.logerr(str(error))
+                return reply(self, 500, {'error': 'ROS command failed'})
+            reply(self, 200, result)
 
     server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     thread = threading.Thread(target=control)
@@ -147,10 +280,10 @@ def main():
         pass
     finally:
         with gate.lock:
-            was_driving = gate.last_output is not None
-            gate.stop()
-            if was_driving and gate.ready(monotonic()):
-                publish(gate.actual)
+            try:
+                halt(monotonic())
+            except Exception as error:
+                rospy.logerr(str(error))
         stopped.set()
         thread.join(timeout=1)
         server.server_close()

@@ -2,11 +2,12 @@
 import math
 import argparse
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from core import ArmGate, JOINTS, positions
 from gateway import Twin, local_url
-from ros_agent import urdf_limits
+from ros_agent import ElectricGripper, urdf_limits
 
 
 def ready_gate(allow=True):
@@ -77,12 +78,50 @@ class GateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gate.command(values, session, 10)
 
+    def test_scoped_lease_is_exclusive_and_only_outputs_the_selected_arm(self):
+        gate = ready_gate()
+        gate.begin('controller', 10, arm='right')
+        with self.assertRaises(ValueError):
+            gate.begin('other', 10)
+        with self.assertRaises(ValueError):
+            gate.command({'left_s0': 0.1}, 'controller', 10.01)
+        gate.command({'right_s0': 0.1}, 'controller', 10.01)
+        self.assertEqual(set(gate.output(10.02)), {n for n in JOINTS if n.startswith('right_')})
+        self.assertIsNone(gate.output(10.27))
+
+    def test_scoped_lease_times_out_even_before_the_first_target(self):
+        gate = ready_gate()
+        gate.begin('controller', 10, arm='right')
+        with self.assertRaises(ValueError):
+            gate.command({'right_s0': 0.1}, 'controller', 10.26)
+        self.assertIsNone(gate.output(10.26))
+        self.assertIsNone(gate.session)
+
     def test_urdf_requires_complete_real_limits(self):
         xml = '<robot>' + ''.join('<joint name="%s"><limit lower="-1" upper="1"/></joint>'
                                  % n for n in JOINTS) + '</robot>'
         self.assertEqual(set(urdf_limits(xml)), set(JOINTS))
         with self.assertRaises(ValueError):
             urdf_limits('<robot/>')
+
+
+class GripperTests(unittest.TestCase):
+    def test_feedback_requires_fresh_calibrated_electric_hardware(self):
+        gripper = ElectricGripper(None, None)
+        gripper.properties = SimpleNamespace(id=7, ui_type=2, ELECTRIC_GRIPPER=2,
+                                             controls_position=True, senses_grip=True)
+        gripper.state = SimpleNamespace(id=7, position=60., STATE_TRUE=1, STATE_FALSE=0,
+                                        enabled=1, calibrated=1, ready=0, error=0, reverse=0,
+                                        moving=1, gripping=0, command_sender='last-command')
+        gripper.received = 10.
+        self.assertTrue(gripper.feedback(10.1)['usable'])
+        self.assertTrue(gripper.feedback(10.1)['moving'])
+        self.assertEqual(gripper.feedback(10.1)['opening'], 0.6)
+        self.assertIsNone(gripper.feedback(10.4))
+        gripper.state.error = 2
+        self.assertFalse(gripper.feedback(10.1)['usable'])
+        gripper.properties.ui_type = 1
+        self.assertIsNone(gripper.feedback(10.1))
 
 
 class TwinTests(unittest.TestCase):

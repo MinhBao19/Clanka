@@ -172,6 +172,25 @@ Both services bind to loopback. Agent/control requests require the shared
 secret; native viewer commands use the trusted local gateway. ROS networking
 between the agent and Baxter uses the existing SDK configuration.
 
+## Monitor Baxter in the stock Rerun viewer
+
+Start the ROS agent with `python ros_agent.py --follow-only` on the SDK host
+and keep the SSH tunnel on local port 8766 open as shown above. From this repo
+on the viewer computer, set `BAXTER_TWIN_TOKEN` in the shell to the same secret
+used by the agent and use a Python environment with `motion/requirements.txt`
+installed. With the stock Rerun viewer listening on port 9877, run:
+
+```bash
+python -m tools.digital_twin.rerun_follow
+```
+
+Select **Baxter hardware feedback** in Rerun. This recording contains the
+measured positions of all 14 arm joints and a 3D pose reconstructed from those
+angles. It also displays gripper opening when the agent reports it. The head
+and any gripper without feedback use their model defaults. This works alongside
+the simulator recording on Windows and Linux. The bridge reads the agent's
+state over the SSH tunnel and works without RobotSim or the twin gateway.
+
 ## JSON contract
 
 Agent endpoints use `Authorization: Bearer $BAXTER_TWIN_TOKEN`:
@@ -183,6 +202,16 @@ Agent endpoints use `Authorization: Bearer $BAXTER_TWIN_TOKEN`:
 - `POST /command` with `session` and `positions` validates and refreshes the
   250 ms command lease.
 - `POST /stop` with `{}` invalidates the session and pending targets.
+
+The [tabletop controller](../../interface/README.md#run-a-tabletop-command-on-baxter)
+uses an exclusive, single-arm lease. Start the ROS agent with
+`--electric-gripper left` or `--electric-gripper right` to expose that arm's
+electric gripper feedback. Its `/arm` request supplies `arm`, agent `instance`,
+and all measured `positions` from the preview as a start-pose precondition.
+Its `/command` requests contain positions for that arm only, and may include
+`gripper_open` (`0` or `1`). Gripper commands return an acknowledgement ID to
+match against the feedback in `/state`. End the lease with `POST /stop` and
+its `session`. The same 250 ms watchdog covers the arm and gripper.
 
 Gateway routes: `GET /twin/status`, authenticated `POST /twin/mode` with
 `{"mode":"follow"}` or `{"mode":"drive"}`, RobotSim `/api/v1/` read routes,
@@ -213,4 +242,5 @@ Hardware commissioning, ROS networking and topic-rate checks remain.
 
 Protocol references: [official JointCommand](https://github.com/RethinkRobotics/baxter_common/blob/master/baxter_core_msgs/msg/JointCommand.msg),
 [assembly state](https://github.com/RethinkRobotics/baxter_common/blob/master/baxter_core_msgs/msg/AssemblyState.msg),
-and [SDK limb implementation](https://github.com/RethinkRobotics/baxter_interface/blob/master/src/baxter_interface/limb.py).
+[SDK limb implementation](https://github.com/RethinkRobotics/baxter_interface/blob/master/src/baxter_interface/limb.py),
+and [electric gripper command and feedback](https://github.com/RethinkRobotics/baxter_interface/blob/master/src/baxter_interface/gripper.py).

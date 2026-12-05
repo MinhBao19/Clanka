@@ -18,7 +18,6 @@ from tempfile import TemporaryDirectory, mkdtemp
 from reasoning.__main__ import HERE as REASONING_DIR, MAX_REQUEST_BYTES, load_provider_env
 
 from . import BLUEPRINT_NAME, RECORDING_NAME
-from .firefox import open_controller_window
 from .lifecycle import BackendProcess, watch_panel
 
 
@@ -31,7 +30,11 @@ ASSETS = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 RECORDING_ROUTE = re.compile(r"/recordings/(?:(?P<id>[1-9][0-9]{0,8})/)?(?P<name>controller\.(?:rrd|rbl))")
-BACKEND_WRITES = {"/api/scene", "/api/run", "/api/recordings"}
+BACKEND_WRITES = {
+    "/api/scene": "edit", "/api/run": "run", "/api/recordings": "new_recording",
+    "/api/hardware/preview": "hardware_preview", "/api/hardware/execute": "hardware_execute",
+    "/api/hardware/stop": "hardware_stop",
+}
 STOPPED_STATE = {
     "revision": -1, "running": False, "backend_running": False, "backend_pid": None,
     "simulation_running": False, "simulation_pid": None, "models": [],
@@ -85,8 +88,9 @@ class ControllerHandler(BaseHTTPRequestHandler):
                             raise OSError("The recording ended before the snapshot was complete.")
                         frozen.write(chunk)
                         size -= len(chunk)
+                viewer = [sys.executable, "-m", "rerun"] if sys.platform == "win32" else [VIEWER]
                 subprocess.run(
-                    [VIEWER, "rrd", "merge", prefix, "-o", snapshot],
+                    [*viewer, "rrd", "merge", prefix, "-o", snapshot],
                     env=env, check=True, capture_output=True,
                 )
             except FileNotFoundError:
@@ -151,10 +155,7 @@ class ControllerHandler(BaseHTTPRequestHandler):
         if not self._local_request():
             return
         controller = self.server.controller
-        operation = {
-            "/api/scene": controller.edit, "/api/run": controller.run,
-            "/api/recordings": controller.new_recording,
-        }.get(self.path)
+        operation = BACKEND_WRITES.get(self.path)
         if operation is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Route not found."})
             return
@@ -163,26 +164,29 @@ class ControllerHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
+        if operation == "hardware_stop":
+            self._send_json(HTTPStatus.OK, controller.hardware_stop(payload))
+            return
         if not controller.operations.acquire(blocking=False):
             self._send_json(HTTPStatus.CONFLICT, {"error": "The controller is busy.", "state": controller.state})
             return
         try:
             if controller.state["running"]:
                 status = HTTPStatus.CONFLICT
-                response = {"error": "A simulation is running.", "state": controller.state}
+                response = {"error": "A motion is running.", "state": controller.state}
             elif payload["revision"] != controller.state["revision"]:
                 status = HTTPStatus.CONFLICT
                 response = {"error": "The scene changed. Review it and retry.", "state": controller.state}
-            elif self.path == "/api/run" and not controller.state["simulation_running"]:
+            elif operation in ("run", "hardware_preview", "hardware_execute") and not controller.state["simulation_running"]:
                 status = HTTPStatus.CONFLICT
                 response = {"error": "Restart the backend to run a command.", "state": controller.state}
             else:
                 status = HTTPStatus.OK
-                response = operation(payload)
+                response = getattr(controller, operation)(payload)
         except ValueError as exc:
-            status, response = HTTPStatus.BAD_REQUEST, {"error": str(exc)}
+            status, response = HTTPStatus.BAD_REQUEST, {"error": str(exc), "state": controller.state}
         except (OSError, RuntimeError) as exc:
-            status, response = HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)}
+            status, response = HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc), "state": controller.state}
         finally:
             controller.operations.release()
         self._send_json(status, response)
@@ -260,9 +264,11 @@ class PanelHandler(ControllerHandler):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8775)
-    parser.add_argument("--scene", type=Path, default=REASONING_DIR / "demo_scene.json")
+    parser.add_argument("--scene", type=Path, help="Starting scene (default: tabletop demo)")
     parser.add_argument("--output-dir", type=Path, default=Path("recordings/interface"))
     parser.add_argument("--arm", choices=("right", "left"), default="right")
+    parser.add_argument("--hardware-calibration", type=Path, help="Measured tabletop calibration JSON")
+    parser.add_argument("--hardware-agent-port", type=int, default=8766, help="Local Baxter ROS agent tunnel port")
     parser.add_argument("--backend", type=int, metavar="PANEL_PID", help=argparse.SUPPRESS)
     parser.add_argument(
         "--window", action=argparse.BooleanOptionalAction, default=None,
@@ -272,19 +278,31 @@ def main(argv=None):
     delivery.add_argument("--connect", help="stream to an existing Rerun proxy URL")
     delivery.add_argument("--record-only", action="store_true", help="write recordings without a viewer")
     args = parser.parse_args(argv)
+    if args.hardware_calibration and args.scene is None:
+        parser.error("--hardware-calibration requires a measured --scene file")
+    if not 1 <= args.hardware_agent_port <= 65535:
+        parser.error("--hardware-agent-port must be in 1–65535")
+    args.scene = args.scene or REASONING_DIR / "demo_scene.json"
 
     try:
-        if args.backend is not None:
-            watch_panel(args.backend)
+        if args.backend is not None or sys.platform == "win32":
+            if args.backend is not None and sys.platform != "win32":
+                watch_panel(args.backend)
+            from .hardware import Calibration
             from .session import ControllerSession
 
             load_provider_env()
             scene = json.loads(args.scene.read_text(encoding="utf-8"))
+            calibration = Calibration.load(args.hardware_calibration) if args.hardware_calibration else None
+            if calibration:
+                scene = calibration.scene(scene)
             args.output_dir.mkdir(parents=True, exist_ok=True)
             output_dir = Path(mkdtemp(prefix="session-", dir=args.output_dir))
             with (ThreadingHTTPServer(("127.0.0.1", args.port), ControllerHandler) as server,
                   closing(ControllerSession(scene, arm=args.arm, output_dir=output_dir,
-                                            connect_url=args.connect)) as controller):
+                                            connect_url=args.connect, calibration=calibration,
+                                            hardware_port=args.hardware_agent_port,
+                                            backend_restartable=sys.platform != "win32")) as controller):
                 server.controller = controller
                 print(f"Baxter controller at http://127.0.0.1:{server.server_port}/", flush=True)
                 server.serve_forever()
@@ -304,6 +322,8 @@ def main(argv=None):
             try:
                 if open_window:
                     try:
+                        from .firefox import open_controller_window
+
                         window = open_controller_window(server.server_port)
                     except OSError as exc:
                         print(f"interface: could not open Firefox: {exc}", file=sys.stderr)

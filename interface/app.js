@@ -68,9 +68,20 @@ function updateControls() {
   const toggle = byId("backend-toggle");
   const toggleLabel = backendRunning() ? "Stop backend" : "Start backend";
   toggle.disabled = backendChanging || !state;
+  toggle.hidden = state?.backend_restartable === false;
   if (toggle.textContent !== toggleLabel) toggle.textContent = toggleLabel;
   byId("refresh").disabled = busy || backendChanging;
   byId("objects").disabled = busy || backendChanging || !state?.scene.objects.length;
+  const hardware = state?.hardware;
+  const preview = hardware?.preview;
+  byId("hardware-controls").hidden = !hardware;
+  byId("hardware-preview").hidden = !hardware;
+  byId("hardware-execute").hidden = !preview;
+  byId("hardware-execute").disabled = locked;
+  byId("hardware-stop").hidden = !hardware?.running;
+  byId("hardware-plan").textContent = preview
+    ? `${hardware.arm} arm · ${preview.command} · ${preview.actions.map((action) => action.replaceAll("_", " ")).join(" → ")}`
+    : hardware ? `Physical Baxter · ${hardware.arm} arm` : "";
 }
 
 function drawModels() {
@@ -288,9 +299,24 @@ byId("run-form").addEventListener("submit", (event) => {
     byId("command").focus();
     return;
   }
-  fetchState("/api/run", "Planning and compiling the motion…", {
+  const path = event.submitter?.id === "hardware-preview" ? "/api/hardware/preview" : "/api/run";
+  fetchState(path, "Planning and compiling the motion…", {
     revision: state.revision, command, mode: byId("model").value,
   });
+});
+
+byId("hardware-execute").addEventListener("click", () => {
+  if (editingLocked() || !state?.hardware?.preview) return;
+  const { arm, preview } = state.hardware;
+  if (!window.confirm(`Move Baxter’s ${arm} arm for “${preview.command}”? Confirm that you reviewed the Rerun preview, verified the measured scene and cleared the workspace.`)) return;
+  fetchState("/api/hardware/execute", "Checking Baxter before execution…", {
+    revision: state.revision, preview_id: preview.id, confirmed: true,
+  });
+});
+
+byId("hardware-stop").addEventListener("click", () => {
+  if (!state?.hardware?.running) return;
+  fetchState("/api/hardware/stop", "Stopping Baxter command…", { revision: state.revision });
 });
 
 byId("objects").addEventListener("change", (event) => {

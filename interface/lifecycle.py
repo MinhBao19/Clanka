@@ -35,6 +35,9 @@ class BackendProcess:
         self._args = [sys.executable, "-m", "interface", "--backend", str(os.getpid()), "--port", "0",
                       "--scene", str(args.scene), "--output-dir", str(args.output_dir), "--arm", args.arm]
         self._args += ["--connect", connect_url] if connect_url else ["--record-only"]
+        if args.hardware_calibration:
+            self._args += ["--hardware-calibration", str(args.hardware_calibration),
+                           "--hardware-agent-port", str(args.hardware_agent_port)]
         self._lock = Lock()
         self._process = None
         self._port = None

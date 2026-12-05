@@ -59,3 +59,63 @@ playback cursor. The recording preserves their full history for replay.
 Use `--record-only` to save files without a viewer, `--scene` to start with
 another scene, `--arm left` to use the left arm, or `--connect` to target an
 existing Rerun proxy. The controller is served on loopback.
+
+## Run a tabletop command on Baxter
+
+Use a Rethink electric gripper on the selected arm. Set up the ROS SDK and SSH
+tunnel in the [digital twin guide](../tools/digital_twin/README.md). On the SDK
+host, start `python ros_agent.py --electric-gripper right` for the right arm.
+Keep other command publishers stopped. Use Baxter's normal commissioning
+procedure to calibrate and open the gripper and enable the robot. Keep the
+physical emergency stop accessible.
+
+Create a calibration JSON with these fields:
+
+| Field | Value |
+| --- | --- |
+| `frame_id` | Name of the measured tabletop frame. Use the same name in the scene JSON. |
+| `base_from_frame` | Measured 4×4 rigid transform from tabletop to Baxter base. The tabletop frame has Z up and Z=0 on its surface. Translations are in metres. |
+| `tcp_bounds_m` | Three `[min, max]` pairs in tabletop X, Y and Z. Include the starting tool pose and stay within the surveyed area. The Z minimum is at least zero. |
+
+You can replace `base_from_frame` with three measured XYZ points in Baxter base
+coordinates, in metres. Use `origin_in_base_m` for the tabletop origin,
+`x_point_in_base_m` for a point along tabletop +X, and `y_point_in_base_m` for a
+point along tabletop +Y. The controller computes the rigid transform from them.
+
+Supply a separate `scene.json` with the measured object poses and dimensions in
+that tabletop frame. Use the existing scene format in
+[demo_scene.json](../reasoning/demo_scene.json) as a schema. Measure your own
+scene and verify that the stock gripper TCP and motion keyframes fit the props
+and fingers installed on your Baxter.
+
+With `BAXTER_TWIN_TOKEN` set to the same secret on both hosts and the Rerun viewer
+running, start the controller from the repository root.
+
+```bash
+python -m interface --no-window --arm right --scene scene.json --hardware-calibration calibration.json --connect rerun+http://127.0.0.1:9877/proxy
+```
+
+Open `http://127.0.0.1:8775/` on the viewer computer. If your old simulation
+controller is still running on that port, close it or supply another `--port`.
+Use `--hardware-agent-port` if you forwarded the agent to a different local
+port. This launch also works on Windows. Stop the Windows backend with Ctrl+C
+in its terminal.
+
+1. Enter a command and select **Preview for Baxter**. The preview starts from
+   the measured arm pose and plays in Rerun at 4× speed. Review the entire path.
+2. Select **Execute reviewed motion on Baxter** and confirm the scene and
+   workspace are ready. A preview can be used once and expires after three
+   minutes. If Baxter moved or the ROS agent restarted, prepare a new preview.
+3. Use **Stop Baxter command** to end the software run. After a run, verify the
+   real object poses and update the scene before making another preview.
+
+Only the selected arm receives joint commands. The controller uses a 0.12 rad/s
+planned joint speed cap, checks fresh feedback, and waits for the electric
+gripper to acknowledge grasp and release. It checks modeled robot contacts and
+the configured TCP bounds. Verify clearance from the table, fixtures, obstacles
+and carried objects on the physical setup. Use the physical emergency stop for
+an immediate safety stop. On the first physical run, verify the ROS topics,
+gripper acknowledgements, calibration and stop behaviour.
+
+Run `python -m tools.digital_twin.rerun_follow` in another terminal to see the
+measured arm recording alongside the simulated preview.

@@ -18,6 +18,13 @@ JOINT_SUFFIXES = ("s0", "s1", "e0", "e1", "w0", "w1", "w2")
 FINGER_SUFFIXES = ("l_finger_joint", "r_finger_joint")
 ROTATION_WEIGHT = 0.2
 SEED_WEIGHT = 0.0002
+# The cylindrical proxies of these neighboring links overlap around their joints.
+_NEIGHBOR_PROXIES = {
+    frozenset(f"{side}_{name}" for name in pair)
+    for side in SIDES
+    for pair in (("upper_shoulder", "upper_elbow"), ("upper_elbow_visual", "upper_forearm"),
+                 ("upper_forearm_visual", "wrist"))
+}
 
 
 class MotionIKError(ValueError):
@@ -142,8 +149,7 @@ class BaxterKinematics:
         self._update_arm(self._configuration(positions, self.arm))
         return self._tool_pose()
 
-    def links(self, left_q, right_q, grippers: Mapping[str, float] | None = None) -> dict[str, np.ndarray]:
-        """Evaluate body transforms for both arms and normalized gripper openings."""
+    def _set_configuration(self, left_q, right_q, grippers):
         self._data.qpos[:] = self._home_qpos
         self._data.qpos[self._qpos["left"]] = self._configuration(left_q, "left")
         self._data.qpos[self._qpos["right"]] = self._configuration(right_q, "right")
@@ -154,13 +160,29 @@ class BaxterKinematics:
                 low, high = joint.range
                 extension = high if abs(high) > abs(low) else low
                 self._data.qpos[joint.qposadr[0]] = extension * opening
+
+    def self_contact(self, left_q, right_q, grippers):
+        """Return the first penetrating pair in the model's robot geometry."""
+        self._set_configuration(left_q, right_q, grippers)
+        mujoco.mj_fwdPosition(self._model, self._data)
+        for contact in self._data.contact:
+            if contact.dist < -1e-4:
+                pair = (contact.geom1, contact.geom2)
+                bodies = frozenset(self._model.body(self._model.geom_bodyid[geom]).name for geom in pair)
+                if bodies not in _NEIGHBOR_PROXIES:
+                    return tuple(self._model.geom(geom).name for geom in pair)
+        return None
+
+    def links(self, left_q, right_q, grippers: Mapping[str, float] | None = None) -> dict[str, np.ndarray]:
+        """Evaluate body transforms for both arms and normalized gripper openings."""
+        self._set_configuration(left_q, right_q, grippers)
         mujoco.mj_kinematics(self._model, self._data)
         return {
             name: _pose_matrix(self._data.body(name).xmat, self._data.body(name).xpos)
             for name in self._body_names
         }
 
-    def solve(self, target, seed, locked: Mapping[str, float] | None = None) -> np.ndarray:
+    def solve(self, target, seed, locked: Mapping[str, float] | None = None, *, accept=None) -> np.ndarray:
         """Find a bounded configuration and hold all supplied joints exactly."""
         target = _pose(target)
         seed = self._configuration(seed, self.arm)
@@ -211,7 +233,13 @@ class BaxterKinematics:
             neutral[3] = 1.8
             starts.append(neutral[free])
         bounds = self.limits[free].T
+        if accept is not None and free.any():
+            for elbow in (-1.6, -0.8, 0., 0.8, 1.6):
+                alternative = neutral.copy()
+                alternative[2] = elbow
+                starts.append(np.clip(alternative[free], *bounds))
         closest = (float("inf"), float("inf"))
+        rejected = False
         for values in starts:
             if free.any():
                 result = least_squares(
@@ -221,11 +249,15 @@ class BaxterKinematics:
                 values = result.x
             position, rotation = (np.linalg.norm(error) for error in evaluate(values))
             if position <= self.position_tolerance_m and rotation <= self.rotation_tolerance_rad:
-                return fixed.copy()
+                if accept is None or accept(fixed):
+                    return fixed.copy()
+                rejected = True
             if position + ROTATION_WEIGHT * rotation < closest[0] + ROTATION_WEIGHT * closest[1]:
                 closest = position, rotation
 
         names = ", ".join(str(name) for name in locked) if locked else "none"
+        if rejected:
+            raise MotionIKError(f"No checked {self.arm} arm path to the TCP pose with joint locks [{names}]")
         raise MotionIKError(
             f"{self.arm} Baxter TCP pose is unreachable with joint locks [{names}] "
             f"(closest errors {closest[0]:.4f} m, {closest[1]:.4f} rad)"
