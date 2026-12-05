@@ -1,108 +1,182 @@
-"""Rerun logging for frames, detections and poses.
+"""Rerun visualisation logger for frames, detections and poses.
 
-Import errors are handled gracefully: if rerun-sdk is unavailable the logger
-becomes a no-op, so the rest of the pipeline keeps working.
+Import failures are handled gracefully: if rerun-sdk is missing, a
+``RerunUnavailable`` warning is raised once and the logger becomes a no-op.
 """
+
 from __future__ import annotations
+
+import warnings
+from pathlib import Path
+from typing import Optional, Sequence
 
 import numpy as np
 
 try:
     import rerun as rr
 
-    HAS_RERUN = True
-except ImportError:  # pragma: no cover - exercised only without rerun installed
+    RERUN_AVAILABLE = True
+    _RR_IMPORT_ERROR = None
+except ImportError as exc:  # pragma: no cover - exercised only w/o rerun-sdk
     rr = None
-    HAS_RERUN = False
+    RERUN_AVAILABLE = False
+    _RR_IMPORT_ERROR = exc
 
 
 class RerunLogger:
-    """Logs perception data to a Rerun viewer or .rrd file."""
+    """Logs perception results to a Rerun recording (live or .rrd file).
+
+    Parameters
+    ----------
+    app_id:
+        Rerun application id (used when spawning/connecting live viewers).
+    spawn:
+        If true, spawn a live Rerun viewer process.
+    connect_grpc:
+        Optional grpc address to connect an already-running viewer.
+    rrd_path:
+        Optional path; when given (and spawn/connect are unset), the logger
+        records to a file instead of a live session. Call :meth:`save` when
+        done to flush and write the footer.
+    """
 
     def __init__(
         self,
         app_id: str = "objectsense",
         spawn: bool = False,
-        connect_grpc: str | None = None,
-        rrd_path: str | None = None,
+        connect_grpc: Optional[str] = None,
+        rrd_path: str | Path | None = None,
     ):
         self.app_id = app_id
-        self.enabled = HAS_RERUN
+        self.rrd_path = Path(rrd_path) if rrd_path is not None else None
         self._pinhole_logged = False
-        if not self.enabled:
+        self.enabled = RERUN_AVAILABLE
+        self.recording = None
+        if not RERUN_AVAILABLE:
+            warnings.warn(
+                f"rerun-sdk not available ({_RR_IMPORT_ERROR}); "
+                "RerunLogger will silently no-op.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
             return
-        if rrd_path is not None:
-            rr.init(app_id, spawn=spawn)
-            rr.save(rrd_path)
+
+        kwargs = {}
+        if connect_grpc:
+            kwargs["connect_grpc"] = connect_grpc
+        self.recording = rr.RecordingStream(application_id=app_id)
+        if connect_grpc:
+            self.recording.connect_grpc(connect_grpc)
+        elif spawn:
+            self.recording.spawn()
+        elif self.rrd_path is not None:
+            if self.rrd_path.parent and not self.rrd_path.parent.exists():
+                self.rrd_path.parent.mkdir(parents=True, exist_ok=True)
+            self.recording.save(self.rrd_path)  # type: ignore[arg-type]
         else:
-            rr.init(app_id, spawn=spawn)
-            if connect_grpc:
-                rr.connect_grpc(connect_grpc)
+            # in-process buffered stream usable with rr.save later
+            pass
 
-    # ------------------------------------------------------------------ frames
+    # -- helpers -----------------------------------------------------------------
+
+    def _ts(self, frame):
+        rr.set_time("frame", sequence=frame.frame_id, recording=self.recording)
+        rr.set_time(
+            "clock", timestamp=frame.timestamp_ns / 1e9, recording=self.recording
+        )
+
+    # -- logging -------------------------------------------------------------------
+
     def log_frame(self, frame) -> None:
-        """Log the camera image with a temporal time-sequence timeline."""
+        """Log the camera image (JPEG-compressed) at ``camera/image``."""
         if not self.enabled:
             return
-        rr.set_time_sequence("frame", frame.frame_id)
-        img = np.ascontiguousarray(frame.image[..., ::-1])  # BGR -> RGB
+        self._ts(frame)
         rr.log(
             "camera/image",
-            rr.Image(img).compress(jpeg_quality=75),
+            rr.Image(frame.image).compress(jpeg_quality=75),
+            recording=self.recording,
         )
-        self.log_pinhole(frame.intrinsics)
+        if not self._pinhole_logged:
+            intr = frame.intrinsics
+            rr.log(
+                "camera/image",
+                rr.Pinhole(
+                    resolution=[intr.width, intr.height],
+                    focal_length=[intr.fx, intr.fy],
+                    principal_point=[intr.cx, intr.cy],
+                    camera_xyz=rr.ViewCoordinates.RDF,
+                ),
+                recording=self.recording,
+            )
+            self._pinhole_logged = True
 
-    def log_pinhole(self, intr) -> None:
-        """Log the pinhole intrinsics once."""
-        if not self.enabled or self._pinhole_logged:
-            return
-        rr.log(
-            "camera/image",
-            rr.Pinhole(
-                resolution=[intr.width, intr.height],
-                focal_length=[intr.fx, intr.fy],
-                principal_point=[intr.cx, intr.cy],
-            ),
-        )
-        self._pinhole_logged = True
-
-    # ------------------------------------------------------------- detections
-    def log_detections(self, frame_id: int, detections) -> None:
+    def log_detections(self, frame, detections: Sequence) -> None:
+        """Log 2D bounding boxes with object-id labels."""
         if not self.enabled or not detections:
             return
-        rr.set_time_sequence("frame", frame_id)
-        bboxes = []
+        self._ts(frame)
+        boxes = []
         labels = []
         for d in detections:
-            x0, y0, x1, y1 = d.bbox_xyxy
-            bboxes.append([x0, y0, x1 - x0, y1 - y0])  # XYWH
+            x1, y1, x2, y2 = d.bbox_xyxy
+            boxes.append([x1, y1, x2 - x1, y2 - y1])  # XYWH
             labels.append(d.object_id)
         rr.log(
             "camera/detections",
             rr.Boxes2D(
-                array=np.asarray(bboxes, dtype=np.float32),
+                array=np.asarray(boxes, dtype=np.float32),
                 array_format=rr.Box2DFormat.XYWH,
                 labels=labels,
             ),
+            recording=self.recording,
         )
 
-    # ------------------------------------------------------------------ poses
-    def log_poses(self, frame_id: int, poses) -> None:
-        if not self.enabled or not poses:
+    def log_poses(self, frame, poses: Sequence) -> None:
+        """Log 3D poses (translation + xyzw quaternion) per object."""
+        if not self.enabled:
             return
-        rr.set_time_sequence("frame", frame_id)
+        self._ts(frame)
         for p in poses:
-            q = p.quaternion_xyzw.as_quat()  # xyzw
+            if p is None:
+                continue
             rr.log(
                 f"objects/{p.object_id}",
                 rr.Transform3D(
                     translation=p.position,
-                    rotation=rr.Quaternion(xyzw=q),
+                    rotation=rr.Quaternion(xyzw=p.quaternion_xyzw),
                     relation=rr.TransformRelation.ChildFromParent,
                 ),
+                recording=self.recording,
             )
-            rr.set_time_sequence("frame", frame_id)
+
+    def log_confidences(self, frame, poses: Sequence) -> None:
+        """Log a scalar time series of per-object pose confidence."""
+        if not self.enabled:
+            return
+        self._ts(frame)
+        for p in poses:
+            if p is None:
+                continue
             rr.log(
-                f"objects/{p.object_id}/confidence",
-                rr.Scalar(p.confidence),
+                f"confidence/{p.object_id}",
+                rr.Scalars(float(p.confidence)),
+                recording=self.recording,
             )
+
+    def log_result(self, frame, result) -> None:
+        """Convenience: log frame + detections + poses + confidences."""
+        self.log_frame(frame)
+        self.log_detections(frame, result.detections)
+        self.log_poses(frame, result.poses)
+        self.log_confidences(frame, result.poses)
+
+    # -- lifecycle --------------------------------------------------------------
+
+    def save(self) -> None:
+        """Flush to the .rrd file (only meaningful in file mode)."""
+        if not self.enabled:
+            return
+        self.recording.flush(timeout_sec=5.0)
+        self.recording.disconnect()
+        self.recording = None

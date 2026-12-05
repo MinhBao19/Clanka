@@ -1,64 +1,85 @@
 """ArUco-based object detection."""
+
 from __future__ import annotations
 
+from typing import Callable, Mapping
+
 import cv2
+import cv2.aruco as aruco_mod
 import numpy as np
 
 from .renderer import MARKER_DICT
-from .types import Detection
+from .types import Detection, Frame
 
-DEFAULT_MARKER_CLASSES = {0: "can", 1: "cup", 2: "box", 3: "book", 4: "bottle"}
+DEFAULT_CLASS_MAP: Mapping[int, str] = {0: "can", 1: "cup"}
 
 
 class ArucoDetector:
-    """Detects ArUco markers and emits Detections.
+    """Detects ArUco markers and turns them into object Detections.
 
-    Uses the modern cv2.aruco.ArucoDetector API with the DICT_6X6_50
-    dictionary. Corner processing is vectorised numpy.
+    ``object_id`` is ``f"{object_class}_{marker_id}"``. Corner processing is
+    vectorised (all markers stacked into one (N, 4, 2) array).
     """
 
     def __init__(
         self,
-        marker_classes: dict | None = None,
-        detector_params: cv2.aruco.DetectorParameters | None = None,
+        dictionary: int = MARKER_DICT,
+        marker_classes: Mapping[int, str] | Callable[[int], str] | None = None,
+        detector_params=None,
     ):
-        self.marker_classes = dict(marker_classes or DEFAULT_MARKER_CLASSES)
-        adict = cv2.aruco.getPredefinedDictionary(MARKER_DICT)
-        self.detector = cv2.aruco.ArucoDetector(
-            adict, detector_params or cv2.aruco.DetectorParameters()
+        self._dict = aruco_mod.getPredefinedDictionary(dictionary)
+        params = (
+            detector_params
+            if detector_params is not None
+            else aruco_mod.DetectorParameters()
         )
+        self._detector = aruco_mod.ArucoDetector(self._dict, params)
+        self.marker_classes = marker_classes or DEFAULT_CLASS_MAP
 
-    def class_of(self, marker_id: int) -> str:
-        return self.marker_classes.get(int(marker_id), f"obj{marker_id}")
+    def _class_of(self, marker_id: int) -> str:
+        if callable(self.marker_classes):
+            return self.marker_classes(marker_id)
+        return self.marker_classes.get(marker_id, f"marker_{marker_id}")
 
-    def detect(self, image: np.ndarray) -> list:
-        """Detect all markers in a BGR image; returns list[Detection]."""
-        gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        corners, ids, rejected = self.detector.detectMarkers(gray)
-        out: list = []
+    def detect(self, frame: Frame) -> list[Detection]:
+        """Detect all markers in ``frame``; one Detection per marker."""
+        corners, ids, _rejected = self._detector.detectMarkers(frame.image)
         if ids is None or len(ids) == 0:
-            return out
-        ids = ids.ravel()
-        for marker_id, quad in zip(ids, corners):
-            quad = np.asarray(quad, dtype=np.float64).reshape(4, 2)
-            # ArUco corner order: TL, TR, BR, BL.
-            x0, y0 = quad.min(axis=0)
-            x1, y1 = quad.max(axis=0)
-            obj_class = self.class_of(marker_id)
-            object_id = f"{obj_class}_{int(marker_id)}"
-            mask = np.zeros(gray.shape[:2], dtype=np.uint8)
+            return []
+
+        corners_arr = np.concatenate(corners, axis=0).reshape(len(ids), 4, 2)
+
+        detections: list[Detection] = []
+        h, w = frame.image.shape[:2]
+        for marker_id, quad in zip(ids.ravel(), corners_arr):
+            object_class = self._class_of(int(marker_id))
+            object_id = f"{object_class}_{int(marker_id)}"
+
+            # bbox: enclosing axis-aligned box of the corner quad (px, int)
+            xyxy = (
+                float(quad[:, 0].min()),
+                float(quad[:, 1].min()),
+                float(quad[:, 0].max()),
+                float(quad[:, 1].max()),
+            )
+            bbox = tuple(int(round(v)) for v in xyxy)
+
+            # mask: filled quad
+            mask = np.zeros((h, w), np.uint8)
             cv2.fillPoly(mask, [np.round(quad).astype(np.int32)], 255)
-            out.append(
+
+            detections.append(
                 Detection(
                     object_id=object_id,
-                    object_class=obj_class,
-                    bbox_xyxy=(int(round(x0)), int(round(y0)), int(round(x1)), int(round(y1))),
+                    object_class=object_class,
+                    bbox_xyxy=bbox,
                     mask=mask,
                     confidence=1.0,
                 )
             )
-        return out
+        return detections
 
-    # convenient alias used by the pipeline
-    def detect_frame(self, frame) -> list:
-        return self.detect(frame.image)
+    @property
+    def marker_corners(self):
+        """Last raw detection result (OpenCV corners array), or None."""
+        return getattr(self, "_last_corners", None)

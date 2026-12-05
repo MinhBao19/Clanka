@@ -1,281 +1,381 @@
 """Synthetic scene renderer: textured boxes with ArUco marker faces.
 
-A pure-numpy software rasteriser using the pinhole model. Each box carries a
-unique ArUco marker (DICT_6X6_50) on its +Z face, centred. Painter ordering:
-faces are sorted by mean view-space depth and drawn back-to-front with
-cv2.fillPoly. An additive Gaussian noise option is provided.
+A pure-numpy software renderer: builds a small scene of cuboid objects, each
+carrying a unique ArUco (DICT_6X6_50) marker on its +Z face, and renders them
+with a pinhole camera model using painter ordering (far-to-near fillPoly).
+No OpenGL/MuJoCo required. Provides per-object ground-truth poses for tests
+and pipeline validation.
+
+Conventions
+-----------
+- Object frame: box centre at origin, marker on the +Z face, marker oriented
+  so its "up" (top row) points along -Y of the object frame.
+- Camera frame: OpenCV convention (+X right, +Y down, +Z forward).
+- ``camera_pose`` is a camera-from-world 4x4 transform:
+  ``p_cam = R_cw @ p_world + t_cw``.
+- ArUco corner order everywhere is OpenCV's: top-left, top-right,
+  bottom-right, bottom-left in image space.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 import cv2
+import cv2.aruco as aruco_mod
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from .types import CameraIntrinsics, ObjectPose
 
-MARKER_DICT = cv2.aruco.DICT_6X6_50
+MARKER_DICT = aruco_mod.DICT_6X6_50
+TEXTURE_RESOLUTION = 256
+TEXTURE_BORDER = 8
+MARKER_FRACTION = 0.8  # marker occupies 80% of the face's central square
 
 
-@dataclass(frozen=True)
-class SceneBox:
-    """A textured box in the world."""
+def _quad_aruco_order(uv: np.ndarray) -> np.ndarray:
+    """Order 4 projected quad corners as TL, TR, BR, BL by image geometry."""
+    idx = np.argsort(uv[:, 1])
+    top2 = uv[idx[:2]]
+    bot2 = uv[idx[2:]]
+    tl, tr = top2[np.argsort(top2[:, 0])]
+    bl, br = bot2[np.argsort(bot2[:, 0])]
+    return np.array([tl, tr, br, bl])
 
-    object_id: str
+
+def _needs_mirror(quad: np.ndarray) -> bool:
+    """True if mapping an upright texture onto quad flips handedness.
+
+    Evaluated via the sign of the cross product (TR-TL) x (BL-TL): a positive
+    z (counter-clockwise in image coords with y down... computed as standard
+    2D cross) means the texture projects normally; negative means the quad is
+    seen mirrored and the texture must be flipped horizontally.
+    """
+    v1 = quad[1] - quad[0]  # TL -> TR
+    v2 = quad[3] - quad[0]  # TL -> BL
+    return float(v1[0] * v2[1] - v1[1] * v2[0]) < 0
+
+
+def rotation_rpy_rad(rpy) -> np.ndarray:
+    """Euler xyz (radians) -> 3x3 rotation matrix."""
+    return Rotation.from_euler("xyz", np.asarray(rpy, dtype=np.float64)).as_matrix()
+
+
+@dataclass(frozen=True, slots=True)
+class SceneObject:
+    """A cuboid scene object with an ArUco marker on its +Z face."""
+
+    marker_id: int
     object_class: str
-    size: np.ndarray  # (3,) full extents (x, y, z) metres
-    pose: np.ndarray  # 4x4 world pose (box frame centred in the box)
-    color: tuple  # BGR base color
+    size: tuple[float, float, float]  # extent (x, y, z) in metres
+    world_pose: np.ndarray  # 4x4, object-frame -> world: p_w = R @ p_o + t
+    color_bgr: tuple[int, int, int] = (120, 120, 120)
 
     @property
-    def marker_half(self) -> float:
-        """Marker half-size in metres (fits inside the smallest face / 2)."""
-        return float(0.5 * min(self.size.min() * 0.8, 0.08))
+    def object_id(self) -> str:
+        return f"{self.object_class}_{self.marker_id}"
 
-    def marker_corners_3d(self) -> np.ndarray:
-        """Marker corner coordinates in the box frame.
 
-        Marker lies on the +Z face, centred, with corners ordered as OpenCV
-        ArUco convention: top-left, top-right, bottom-right, bottom-left in
-        marker coordinates (x right, y down, viewed from +Z looking at the
-        face, i.e. from outside the box).
+class SyntheticScene:
+    """Scene of ArUco-faced boxes, renderable from arbitrary camera poses."""
+
+    def __init__(
+        self,
+        objects: list[SceneObject] | None = None,
+        intrinsics: CameraIntrinsics | None = None,
+        background_bgr: tuple[int, int, int] = (235, 235, 225),
+        noise_std: float = 0.0,
+        rng_seed: int | None = None,
+    ):
+        self.objects: list[SceneObject] = list(objects or [])
+        self.intrinsics = (
+            intrinsics
+            if intrinsics is not None
+            else CameraIntrinsics(width=640, height=480, fx=550.0, fy=550.0,
+                                  cx=320.0, cy=240.0)
+        )
+        self.background = background_bgr
+        self.noise_std = float(noise_std)
+        self._rng = np.random.default_rng(rng_seed)
+        self._dict = aruco_mod.getPredefinedDictionary(MARKER_DICT)
+        self._marker_textures: dict[int, np.ndarray] = {}
+        self._build_marker_faces()
+
+    # -- construction helpers -------------------------------------------------
+
+    def add_box(
+        self,
+        marker_id: int,
+        object_class: str,
+        position: tuple[float, float, float],
+        rotation_rpy_rad: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        size: tuple[float, float, float] = (0.06, 0.10, 0.12),
+        color_bgr: tuple[int, int, int] = (120, 120, 120),
+    ) -> SceneObject:
+        pose = np.eye(4)
+        pose[:3, :3] = Rotation.from_euler(
+            "xyz", np.asarray(rotation_rpy_rad, dtype=np.float64)
+        ).as_matrix()
+        pose[:3, 3] = position
+        obj = SceneObject(marker_id, object_class, size, pose, color_bgr)
+        self.objects.append(obj)
+        self._build_marker_face(obj)
+        return obj
+
+    def _build_marker_face(self, obj: SceneObject) -> None:
+        """Texture tile whose CENTRAL MARKER_FRACTION square is the marker.
+
+        The tile's outer border is a white quiet zone, so when the tile is
+        warped across the full +Z face the marker itself covers exactly
+        ``marker_side`` = min(sx, sy) * MARKER_FRACTION, matching the 3D
+        marker-corner model used by PnP (:meth:`marker_corners_3d`).
         """
-        h = self.marker_half
-        # Box axes: x, y, z aligned with size. Face at +Z, z = size.z/2.
-        z = float(self.size[2]) / 2.0
+        res = TEXTURE_RESOLUTION
+        inner = int(round(res * MARKER_FRACTION))
+        # ArUco markers need >= 1px white border; MARKER_FRACTION=0.8 of a
+        # face with a white quiet zone already satisfies that.
+        marker = aruco_mod.generateImageMarker(self._dict, obj.marker_id, inner)
+        tile = np.full((res, res, 3), 255, np.uint8)
+        off = (res - inner) // 2
+        tile[off:off + inner, off:off + inner] = cv2.cvtColor(
+            marker, cv2.COLOR_GRAY2BGR
+        )
+        self._marker_textures[obj.marker_id] = tile
+
+    def _full_texture_quad(self, obj: SceneObject) -> np.ndarray:
+        """Source quad covering the whole texture tile, TL/TR/BR/BL order."""
+        tex = self._marker_textures[obj.marker_id]
+        h, w = tex.shape[:2]
+        return np.array(
+            [[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=np.float32
+        )
+
+    def _build_marker_faces(self) -> None:
+        for obj in self.objects:
+            self._build_marker_face(obj)
+
+    # -- geometry --------------------------------------------------------------
+
+    @staticmethod
+    def box_corners(size: tuple[float, float, float]) -> np.ndarray:
+        """Eight box corners in the object frame, (8, 3).
+
+        Ordering: index = 4*z_bin + 2*y_bin + x_bin with -/+ bins.
+        Corner 7 (+=,+=,+=) etc. Face index 1 is the +Z face.
+        """
+        hx, hy, hz = (s / 2.0 for s in size)
+        xs = (-hx, hx)
+        ys = (-hy, hy)
+        zs = (-hz, hz)
         return np.array(
             [
-                [-h, -h, z],
-                [h, -h, z],
-                [h, h, z],
-                [-h, h, z],
+                [x, y, z]
+                for z in zs
+                for y in ys
+                for x in xs
             ],
             dtype=np.float64,
         )
 
-    def corners_3d(self) -> np.ndarray:
-        """The 8 box corners in the box frame."""
-        sx, sy, sz = self.size / 2.0
-        c = np.array(
-            [
-                [sx, sy, sz], [sx, sy, -sz], [sx, -sy, sz], [sx, -sy, -sz],
-                [-sx, sy, sz], [-sx, sy, -sz], [-sx, -sy, sz], [-sx, -sy, -sz],
-            ]
+    # z-major ordering: indices 0-3 are z=-hz, 4-7 are z=+hz.
+    # Faces (as quad vertex-index lists, outward-facing, CCW from outside):
+    BACK_FACE = (0, 1, 3, 2)    # z = -hz
+    FRONT_FACE = (4, 5, 7, 6)   # z = +hz  <- MARKER FACE
+    LEFT_FACE = (0, 2, 6, 4)    # x = -hx
+    RIGHT_FACE = (1, 3, 7, 5)   # x = +hx
+    BOTTOM_FACE = (0, 4, 5, 1)  # y = -hy
+    TOP_FACE = (2, 6, 7, 3)     # y = +hy
+
+    @classmethod
+    def box_faces(cls) -> tuple[tuple[int, int, int, int], ...]:
+        """All six faces; index 1 (FRONT_FACE) carries the marker."""
+        return (
+            cls.BACK_FACE,
+            cls.FRONT_FACE,
+            cls.LEFT_FACE,
+            cls.RIGHT_FACE,
+            cls.BOTTOM_FACE,
+            cls.TOP_FACE,
         )
-        return c
 
+    # -- marker geometry for PnP ----------------------------------------------
 
-_BOX_FACES = [  # indices into the 8 corners, CCW seen from outside
-    [0, 1, 3, 2],  # +X
-    [4, 6, 7, 5],  # -X
-    [0, 2, 6, 4],  # +Z  (front/marker face)
-    [1, 5, 7, 3],  # -Z
-    [0, 4, 5, 1],  # +Y
-    [2, 3, 7, 6],  # -Y
-]
-_FACE_NORMALS = np.array(
-    [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]], dtype=float
-)
-_FACE_SHADE = np.array([0.8, 0.55, 1.0, 0.35, 0.65, 0.45])  # diffuse-ish factors
+    def marker_side(self, marker_id: int) -> float:
+        """Side length (m) of the square marker on the +Z face."""
+        for obj in self.objects:
+            if obj.marker_id == marker_id:
+                return min(obj.size[0], obj.size[1]) * MARKER_FRACTION
+        raise KeyError(f"no scene object with marker_id={marker_id}")
 
+    def marker_half_size(self, marker_id: int) -> float:
+        return self.marker_side(marker_id) / 2.0
 
-class SyntheticScene:
-    """A scene of marker-faced boxes rendered with a numpy pinhole model."""
+    def marker_corners_3d(self, marker_id: int) -> np.ndarray:
+        """3D marker-corner coordinates in the OBJECT frame, (4, 3).
 
-    def __init__(
-        self,
-        intrinsics: CameraIntrinsics,
-        n_objects: int = 5,
-        room_size: tuple = (0.6, 0.4, 0.4),
-        marker_classes: dict | None = None,
-        seed: int = 0,
-    ):
-        self.intr = intrinsics
-        rng = np.random.default_rng(seed)
-        # Marker id -> class mapping (ArUco ids 0..49 in DICT_6X6_50).
-        self.marker_classes = marker_classes or {0: "can", 1: "cup", 2: "box", 3: "book", 4: "bottle"}
-        self.boxes: list[SceneBox] = []
-        colors = [(60, 90, 190), (80, 170, 60), (190, 90, 60), (150, 60, 170), (60, 180, 180)]
-        n = min(n_objects, 50)
-        xs = np.linspace(-room_size[0] / 2 + 0.08, room_size[0] / 2 - 0.08, n)
-        for i in range(n):
-            cls = self.marker_classes.get(i, f"obj{i}")
-            size = rng.uniform(0.06, 0.12, size=3)
-            pose = np.eye(4)
-            pose[:3, 3] = [xs[i], rng.uniform(-0.1, 0.1), 0.0]
-            self.boxes.append(
-                SceneBox(
-                    object_id=f"{cls}_{i}",
-                    object_class=cls,
-                    size=size,
-                    pose=pose,
-                    color=colors[i % len(colors)],
-                )
-            )
-        self._markers = {}
-        adict = cv2.aruco.getPredefinedDictionary(MARKER_DICT)
-        for b in self.boxes:
-            mid = int(b.object_id.rsplit("_", 1)[1])
-            m = cv2.aruco.generateImageMarker(adict, mid, 128)
-            m = cv2.cvtColor(m, cv2.COLOR_GRAY2BGR)
-            self._markers[b.object_id] = m
-
-    # ------------------------------------------------------------------ util
-    def _project(self, pts_cam: np.ndarray) -> tuple:
-        """Project Nx3 camera-frame points; returns (uv Nx2, depth N)."""
-        z = pts_cam[:, 2]
-        u = self.intr.fx * pts_cam[:, 0] / z + self.intr.cx
-        v = self.intr.fy * pts_cam[:, 1] / z + self.intr.cy
-        return np.stack([u, v], axis=1), z
-
-    def _transform_to_cam(self, pts_world: np.ndarray, cam_pose: np.ndarray) -> np.ndarray:
-        """world -> camera: p_cam = R_wc^T (p_w - t_wc) with cam_pose being
-        the camera-to-world pose (R, t) mapping camera coords into world."""
-        R = cam_pose[:3, :3]
-        t = cam_pose[:3, 3]
-        return (pts_world - t) @ R  # (R^T applied to rows) == R.T @ p
-
-    # ------------------------------------------------------------------ render
-    def render(
-        self,
-        camera_pose: np.ndarray,
-        noise_std: float = 0.0,
-        rng: np.random.Generator | None = None,
-    ):
-        """Render the scene.
-
-        Parameters
-        ----------
-        camera_pose : 4x4 camera-to-world pose (T maps camera frame into
-            world frame). Camera looks along its own +Z axis.
-        noise_std : std of additive Gaussian pixel noise.
-
-        Returns
-        -------
-        (image HxWx3 uint8 BGR, gt_poses dict object_id -> ObjectPose)
+        OpenCV ArUco corner order: top-left, top-right, bottom-right,
+        bottom-left of the marker as viewed from OUTSIDE the box, looking
+        along the -Z axis at the +Z face. In that external view, the
+        viewer's right is the object's -X, and the viewer's down is the
+        object's +Y (matches the mirrored texture used for rendering):
+        TL = (+h, -h), TR = (-h, -h), BR = (-h, +h), BL = (+h, +h).
         """
-        W, H = self.intr.width, self.intr.height
-        img = np.zeros((H, W, 3), dtype=np.uint8)
-        # Simple room backdrop gradient so the image is not pure black.
-        bg = np.linspace(30, 55, H, dtype=np.uint8)
-        img[:] = bg[:, None][:, :, None].repeat(W, axis=1)[..., None].squeeze()[..., None]
-        img = np.ascontiguousarray(img)
-
-        cam_R_inv = camera_pose[:3, :3].T
-        cam_t = camera_pose[:3, 3]
-
-        draw_calls = []  # (depth, poly, color)
-        for b in self.boxes:
-            cw = b.pose[:3, :3] @ b.corners_3d().T + b.pose[:3, 3]  # world, 3x8
-            cc = cam_R_inv @ (cw - cam_t[:, None])  # camera, 3x8
-            depth = cc[2].mean()
-            if cc[2].min() <= 1e-4:
-                continue  # behind / touching the camera plane: skip whole box
-            uv, _ = self._project(cc.T)
-            uv_i = np.round(uv).astype(np.int32)
-            for fi, face in enumerate(_BOX_FACES):
-                poly = uv_i[face]
-                if (
-                    poly[:, 0].max() < 0
-                    or poly[:, 0].min() >= W
-                    or poly[:, 1].max() < 0
-                    or poly[:, 1].min() >= H
-                ):
-                    continue
-                shade = _FACE_SHADE[fi]
-                color = tuple(int(c * shade) for c in b.color)
-                if fi == 2:  # +Z marker face: paste the marker texture
-                    draw_calls.append((depth, poly, color, b))
-                else:
-                    draw_calls.append((depth, poly, color, None))
-
-        # Painter ordering: farthest first.
-        draw_calls.sort(key=lambda c: -c[0])
-        for depth, poly, color, mbox in draw_calls:
-            cv2.fillPoly(img, [poly], color)
-            if mbox is not None:
-                self._paste_marker(img, poly, mbox)
-
-        if noise_std > 0:
-            rng = rng or np.random.default_rng(0)
-            img = img.astype(np.float32) + rng.normal(0, noise_std, img.shape)
-            img = np.clip(img, 0, 255).astype(np.uint8)
-
-        gt_poses = self.ground_truth(camera_pose)
-        return img, gt_poses
-
-    def _paste_marker(self, img: np.ndarray, face_poly: np.ndarray, box: SceneBox):
-        """Warp the marker texture onto the face quadrilateral."""
-        marker = self._markers[box.object_id]
-        mh = box.marker_half
-        sx, sy, sz = box.size / 2.0
-        # Source quad: where the marker sits on the face, in face-plane coords.
-        # Face is +Z: plane coords (x, y) at z = +sz.
-        src = np.array(
+        half = self.marker_half_size(marker_id)
+        z_face = None
+        for obj in self.objects:
+            if obj.marker_id == marker_id:
+                z_face = obj.size[2] / 2.0
+                break
+        if z_face is None:
+            raise KeyError(f"no scene object with marker_id={marker_id}")
+        return np.array(
             [
-                [-mh, -mh],
-                [mh, -mh],
-                [mh, mh],
-                [-mh, mh],
+                [+half, -half, z_face],  # top-left (external view)
+                [-half, -half, z_face],  # top-right
+                [-half, +half, z_face],  # bottom-right
+                [+half, +half, z_face],  # bottom-left
             ],
-            dtype=np.float32,
-        )
-        # The four face corners correspond to (±sx, ±sy); map metrically.
-        dst = face_poly.astype(np.float32)
-        # Solve a similarity from metric plane to pixels using the known
-        # face corner positions and marker size: build homography directly.
-        # Face corners in metric plane, in _BOX_FACES[2] order:
-        # [0]= ( sx, sy), [2]=( sx,-sy), [6]=(-sx,-sy), [4]=(-sx, sy)
-        face_metric = np.array(
-            [[sx, sy], [sx, -sy], [-sx, -sy], [-sx, sy]], dtype=np.float32
-        )
-        # dest quad for the full marker region (margin included) is the inner
-        # square scaled by marker half size relative to face half extents.
-        Hm, _ = cv2.findHomography(src * 1.0, dst, cv2.RANSAC)
-        # Better: compute homography from face_metric -> face_poly pixels, then
-        # transform the marker's metric corners.
-        Hf, _ = cv2.findHomography(face_metric, face_poly.astype(np.float32))
-        # Marker region in metric plane corners (same order as src above).
-        mquad = np.array(
-            [[-mh, -mh], [mh, -mh], [mh, mh], [-mh, mh]], dtype=np.float32
-        )
-        mpix = cv2.perspectiveTransform(mquad.reshape(-1, 1, 2), Hf).reshape(-1, 2)
-        # Perspective-warp the 128px marker image into mpix.
-        dst_quad = mpix.astype(np.float32)
-        Hm2, _ = cv2.findHomography(
-            np.array(
-                [[0, 0], [127, 0], [127, 127], [0, 127]], dtype=np.float32
-            ),
-            dst_quad,
-        )
-        warped = cv2.warpPerspective(
-            marker, Hm2, (img.shape[1], img.shape[0]),
-            flags=cv2.INTER_LINEAR, dst=img,
-            borderMode=cv2.BORDER_TRANSPARENT,
+            dtype=np.float64,
         )
 
-    def ground_truth(self, camera_pose: np.ndarray) -> dict:
-        """Ground-truth object poses in the camera frame."""
-        R_inv = camera_pose[:3, :3].T
-        t = camera_pose[:3, 3]
-        out = {}
-        for b in self.boxes:
-            p_cam = R_inv @ (b.pose[:3, 3] - t)
-            R_cam = R_inv @ b.pose[:3, :3]
-            out[b.object_id] = ObjectPose(
-                object_id=b.object_id,
-                object_class=b.object_class,
-                position=p_cam,
-                rotation=R_cam,
+    # -- rendering --------------------------------------------------------------
+
+    def render(
+        self, camera_pose: np.ndarray
+    ) -> tuple[np.ndarray, dict[str, ObjectPose]]:
+        """Render the scene from ``camera_pose`` (camera-from-world 4x4).
+
+        Returns ``(image HxWx3 BGR uint8, gt_poses object_id -> ObjectPose)``.
+        Poses are the object-from-camera transforms expressed in the camera
+        frame (OpenCV convention).
+        """
+        k = self.intrinsics.matrix
+        h, w = self.intrinsics.height, self.intrinsics.width
+
+        image = np.empty((h, w, 3), np.uint8)
+        image[..., :] = self.background
+
+        faces: list[tuple[float, np.ndarray, int, SceneObject]] = []
+
+        for obj in self.objects:
+            corners_obj = self.box_corners(obj.size)
+            corners_world = (
+                obj.world_pose[:3, :3] @ corners_obj.T + obj.world_pose[:3, 3:]
+            ).T  # (8, 3)
+            corners_cam = (
+                camera_pose[:3, :3] @ corners_world.T + camera_pose[:3, 3:]
+            ).T
+
+            if np.any(corners_cam[:, 2] <= 1e-6):
+                # Part of the object is behind the near plane: skip it.
+                continue
+
+            uvw = corners_cam @ k.T  # (8, 3)
+            uv = uvw[:, :2] / uvw[:, 2:3]
+
+            for fi, face in enumerate(self.box_faces()):
+                idx = list(face)
+                pts = uv[idx]
+                depths = corners_cam[idx, 2]
+                faces.append((float(depths.mean()), pts, fi, obj))
+
+        # Painter's algorithm: farthest faces first.
+        faces.sort(key=lambda f: -f[0])
+
+        for _depth, pts, face_idx, obj in faces:
+            pts_i = np.round(pts).astype(np.int32)
+            if face_idx == 1 and obj.marker_id in self._marker_textures:
+                # Paint the face white first (quiet zone for the marker),
+                # then the marker quad on top.
+                cv2.fillPoly(image, [pts_i], (255, 255, 255))
+                quad = self.project_full_face_uv(obj, camera_pose)
+                flipped = _needs_mirror(quad)
+                warped = self._rasterize_marker_quad(
+                    obj, quad, self._full_texture_quad(obj), flip=flipped
+                )
+                region = cv2.fillPoly(
+                    np.zeros((h, w), np.uint8), [quad.round().astype(np.int32)], 1
+                ).astype(bool)
+                image[region] = warped[region]
+            else:
+                cv2.fillPoly(image, [pts_i], obj.color_bgr)
+
+        if self.noise_std > 0:
+            noise = self._rng.normal(0.0, self.noise_std, image.shape)
+            image = np.clip(image.astype(np.float64) + noise, 0, 255).astype(np.uint8)
+
+        gt_poses: dict[str, ObjectPose] = {}
+        for obj in self.objects:
+            t = camera_pose @ obj.world_pose  # object-from-camera
+            gt_poses[obj.object_id] = ObjectPose(
+                object_id=obj.object_id,
+                object_class=obj.object_class,
+                position=t[:3, 3],
+                rotation=t[:3, :3],
                 confidence=1.0,
                 source="ground_truth",
             )
-        return out
+
+        return image, gt_poses
+
+    def _rasterize_marker_quad(
+        self, obj: SceneObject, quad_uv: np.ndarray, src_quad: np.ndarray, flip: bool = False
+    ) -> np.ndarray:
+        """Full-canvas image with a texture region warped onto the face quad.
+
+        ``quad_uv`` are the four projected FACE corners in ArUco order
+        (top-left, top-right, bottom-right, bottom-left as seen by the
+        camera). ``src_quad`` is the matching source region in texture pixel
+        coordinates. When ``flip`` is true, the texture is mirrored
+        horizontally (the face is being viewed from behind its own +Z axis).
+        """
+        h, w = self.intrinsics.height, self.intrinsics.width
+        src = src_quad.astype(np.float32)
+        if flip:
+            src = src[[1, 0, 3, 2]]
+        dst = quad_uv.astype(np.float32)
+        m = cv2.getPerspectiveTransform(src, dst)
+        return cv2.warpPerspective(
+            self._marker_textures[obj.marker_id], m, (w, h), flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0),
+        )
+
+    def project_full_face_uv(self, obj: SceneObject, camera_pose: np.ndarray) -> np.ndarray:
+        """Projected FULL +Z-face corners (the whole tile target), ArUco order."""
+        corners_obj = np.array(
+            [
+                [obj.size[0] / 2.0, -obj.size[1] / 2.0, obj.size[2] / 2.0],
+                [-obj.size[0] / 2.0, -obj.size[1] / 2.0, obj.size[2] / 2.0],
+                [-obj.size[0] / 2.0, obj.size[1] / 2.0, obj.size[2] / 2.0],
+                [obj.size[0] / 2.0, obj.size[1] / 2.0, obj.size[2] / 2.0],
+            ],
+            dtype=np.float64,
+        )
+        corners_world = (
+            obj.world_pose[:3, :3] @ corners_obj.T + obj.world_pose[:3, 3:]
+        ).T
+        corners_cam = (
+            camera_pose[:3, :3] @ corners_world.T + camera_pose[:3, 3:]
+        ).T
+        uvw = corners_cam @ self.intrinsics.matrix.T
+        return uvw[:, :2] / uvw[:, 2:3]
+
+    def project_face_uv(self, obj: SceneObject, camera_pose: np.ndarray) -> np.ndarray:
+        """Projected +Z-face corners in ArUco order (helper for tests)."""
+        corners_obj = self.marker_corners_3d(obj.marker_id)
+        corners_world = (
+            obj.world_pose[:3, :3] @ corners_obj.T + obj.world_pose[:3, 3:]
+        ).T
+        corners_cam = (
+            camera_pose[:3, :3] @ corners_world.T + camera_pose[:3, 3:]
+        ).T
+        uvw = corners_cam @ self.intrinsics.matrix.T
+        return uvw[:, :2] / uvw[:, 2:3]
 
 
 def default_intrinsics(width: int = 640, height: int = 480) -> CameraIntrinsics:
-    """Typical webcam-like intrinsics."""
-    fx = 0.8 * width
-    return CameraIntrinsics(
-        width=width, height=height, fx=fx, fy=fx, cx=width / 2, cy=height / 2, distortion=()
-    )
+    """Default synthetic camera intrinsics."""
+    fx = 550.0 * max(width, height) / 640.0
+    return CameraIntrinsics(width=width, height=height, fx=fx, fy=fx,
+                            cx=width / 2.0, cy=height / 2.0)

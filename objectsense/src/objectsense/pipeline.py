@@ -26,8 +26,7 @@ class PerceptionPipeline:
 
     def process_frame(self, frame) -> PerceptionResult:
         """Detect and estimate poses for a single frame."""
-        detections = self.detector.detect_frame(frame) \
-            if hasattr(self.detector, "detect_frame") else self.detector.detect(frame.image)
+        detections = self.detector.detect(frame)
         poses = self.pose_estimator.estimate_frame(frame, detections)
         return PerceptionResult(
             frame_id=frame.frame_id,
@@ -55,8 +54,8 @@ class PerceptionPipeline:
                 self.results.append(result)
                 if self.logger is not None:
                     self.logger.log_frame(frame)
-                    self.logger.log_detections(frame.frame_id, result.detections)
-                    self.logger.log_poses(frame.frame_id, result.poses)
+                    self.logger.log_detections(frame, result.detections)
+                    self.logger.log_poses(frame, result.poses)
                 if self.verbose:
                     ids = ",".join(d.object_id for d in result.detections) or "-"
                     print(

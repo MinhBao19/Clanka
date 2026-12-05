@@ -1,111 +1,166 @@
-"""6-DOF pose estimation via cv2.solvePnP on ArUco marker corners."""
+"""PnP-based 6-DOF pose estimation from ArUco detections."""
+
 from __future__ import annotations
 
+from typing import Callable, Sequence
+
 import cv2
+import cv2.aruco as aruco_mod
 import numpy as np
 
 from .renderer import MARKER_DICT
 from .types import Detection, Frame, ObjectPose
 
+MarkerPointsFn = Callable[[int], np.ndarray]
+
 
 class PnPPoseEstimator:
-    """Estimates ObjectPose per Detection via cv2.solvePnP.
+    """Estimates ObjectPose per detection via cv2.solvePnP.
 
-    The marker's 3D corner coordinates come from the known scene geometry:
-    a square of half-size `marker_half` centred on the object's +Z face,
-    corners ordered TL, TR, BR, BL in the object frame (matching ArUco's
-    returned corner order for the face viewed from outside/+Z).
+    The estimator re-detects marker corners on the frame (a single vectorised
+    detectMarkers pass inside ``estimate_frame``) because the 2D corner quad
+    is required by PnP and is not part of the public ``Detection`` schema.
+
+    ``marker_points_fn(marker_id)`` must return the marker's four 3D corners
+    in the OBJECT frame, in ArUco order (TL, TR, BR, BL as seen by an
+    observer looking at the marker face). A SyntheticScene provides this
+    via ``scene.marker_corners_3d``.
     """
 
     def __init__(
         self,
-        marker_half: float,
-        method: int = cv2.SOLVEPNP_SQPNP,
+        marker_points_fn: MarkerPointsFn,
+        dictionary: int = MARKER_DICT,
+        method: int | None = None,
+        max_reproj_error_px: float = 10.0,
     ):
-        self.marker_half = float(marker_half)
+        self.marker_points_fn = marker_points_fn
+        self._dict = aruco_mod.getPredefinedDictionary(dictionary)
+        self._detector = aruco_mod.ArucoDetector(
+            self._dict, aruco_mod.DetectorParameters()
+        )
+        if method is None:
+            method = getattr(cv2, "SOLVEPNP_SQPNP", cv2.SOLVEPNP_ITERATIVE)
         self.method = method
-        h = self.marker_half
-        # Object-frame marker corners: TL, TR, BR, BL as seen from +Z.
-        self.marker_corners_3d = np.array(
-            [
-                [-h, -h, 0.0],
-                [h, -h, 0.0],
-                [h, h, 0.0],
-                [-h, h, 0.0],
-            ],
-            dtype=np.float64,
-        )
-        self._aruco = cv2.aruco.ArucoDetector(
-            cv2.aruco.getPredefinedDictionary(MARKER_DICT),
-            cv2.aruco.DetectorParameters(),
-        )
+        self.max_reproj_error_px = float(max_reproj_error_px)
+        self._last_corners: dict[int, np.ndarray] = {}
 
-    def _find_quad(self, gray: np.ndarray, detection: Detection) -> np.ndarray | None:
-        """Locate this detection's marker quad (4x2 px) in the grayscale image."""
-        corners, ids, _ = self._aruco.detectMarkers(gray)
+    # -- internals -------------------------------------------------------------
+
+    def _detect_quads(self, frame: Frame) -> dict[int, np.ndarray]:
+        corners, ids, _ = self._detector.detectMarkers(frame.image)
+        quads: dict[int, np.ndarray] = {}
         if ids is None or len(ids) == 0:
-            return None
-        want = int(detection.object_id.rsplit("_", 1)[1])
-        for mid, quad in zip(ids.ravel(), corners):
-            if int(mid) == want:
-                return np.asarray(quad, dtype=np.float64).reshape(4, 2)
-        return None
+            return quads
+        arr = np.concatenate(corners, axis=0).reshape(len(ids), 4, 2)
+        for marker_id, quad in zip(ids.ravel(), arr):
+            quads[int(marker_id)] = quad
+        return quads
 
-    def _estimate_one(self, detection: Detection, frame: Frame) -> ObjectPose | None:
-        image = frame.image
-        gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        quad = self._find_quad(gray, detection)
-        if quad is None:
-            return None
-        K = frame.intrinsics.matrix
-        dist_coeffs = np.asarray(frame.intrinsics.distortion, dtype=np.float64).ravel()
-        dist = dist_coeffs if dist_coeffs.size else None
+    def _object_id_to_marker_id(self, object_id: str) -> int:
+        # object_id is "<class>_<marker_id>"
+        return int(object_id.rsplit("_", 1)[1])
+
+    def _solve(
+        self,
+        quad: np.ndarray,
+        points_3d: np.ndarray,
+        frame: Frame,
+    ) -> tuple[bool, np.ndarray | None, np.ndarray | None, float]:
+        """Run solvePnP; returns (ok, rvec, tvec, mean_reproj_error_px)."""
+        intr = frame.intrinsics
+        dist = (
+            np.asarray(intr.distortion, np.float64)
+            if len(intr.distortion)
+            else np.zeros(5)
+        )
         ok, rvec, tvec = cv2.solvePnP(
-            self.marker_corners_3d, quad, K, dist, flags=self.method
+            points_3d.astype(np.float64),
+            quad.astype(np.float64),
+            intr.matrix,
+            dist,
+            flags=self.method,
         )
         if not ok:
+            return False, None, None, float("inf")
+
+        # Reprojection error (vectorised).
+        projected, _ = cv2.projectPoints(
+            points_3d.astype(np.float64), rvec, tvec, intr.matrix, dist
+        )
+        projected = projected.reshape(-1, 2)
+        err = np.linalg.norm(projected - quad, axis=1)
+        return True, rvec, tvec, float(err.mean())
+
+    # -- public API --------------------------------------------------------------
+
+    def estimate(self, detection: Detection, frame: Frame) -> ObjectPose | None:
+        """Estimate the pose for one detection; None on failure."""
+        marker_id = self._object_id_to_marker_id(detection.object_id)
+        quads = self._detect_quads(frame)
+        quad = quads.get(marker_id)
+        if quad is None:
             return None
-        R, _ = cv2.Rodrigues(rvec)
+        try:
+            points_3d = np.asarray(self.marker_points_fn(marker_id), np.float64)
+        except (KeyError, LookupError):
+            return None
+        ok, rvec, tvec, err = self._solve(quad, points_3d, frame)
+        if not ok:
+            return None
+        rotation, _ = cv2.Rodrigues(rvec)
         position = tvec.ravel()
-        # Confidence: inverse mean reprojection error (pixels).
-        proj, _ = cv2.projectPoints(self.marker_corners_3d, rvec, tvec, K, dist)
-        err = float(np.mean(np.linalg.norm(proj.reshape(-1, 2) - quad, axis=1)))
-        confidence = float(1.0 / (1.0 + err)) if np.isfinite(err) else 0.0
+        confidence = 1.0 / (1.0 + err)  # 1 px mean error -> 0.5
+        if err > self.max_reproj_error_px:
+            confidence *= 0.25  # heavily penalised but still returned
         return ObjectPose(
             object_id=detection.object_id,
             object_class=detection.object_class,
             position=position,
-            rotation=R,
-            confidence=confidence,
+            rotation=rotation,
+            confidence=float(confidence),
             source="pnp",
+            status="ok",
         )
 
-    def estimate(self, detection: Detection, frame: Frame) -> ObjectPose | None:
-        """Estimate the pose of one detection; returns None on PnP failure."""
-        return self._estimate_one(detection, frame)
+    def estimate_frame(
+        self, frame: Frame, detections: Sequence[Detection]
+    ) -> list[ObjectPose | None]:
+        """Estimate poses for all detections, preserving 1:1 input order.
 
-    def estimate_frame(self, frame: Frame, detections: list) -> list:
-        """Estimate poses for all detections, preserving 1:1 ordering.
-
-        Returns a list of ObjectPose aligned index-for-index with
-        `detections`. A failed estimation yields an ObjectPose with
-        status='pnp_failed', zeroed pose, confidence 0 (never a silent drop).
+        One detectMarkers pass total. Failures yield ``None`` placeholders so
+        that ``result[i]`` always corresponds to ``detections[i]``.
         """
-        out: list = []
-        for d in detections:
-            pose = self._estimate_one(d, frame)
-            if pose is None:
-                out.append(
-                    ObjectPose(
-                        object_id=d.object_id,
-                        object_class=d.object_class,
-                        position=np.zeros(3),
-                        rotation=np.eye(3),
-                        confidence=0.0,
-                        source="pnp",
-                        status="pnp_failed",
-                    )
+        quads = self._detect_quads(frame)
+        results: list[ObjectPose | None] = []
+        for det in detections:
+            marker_id = self._object_id_to_marker_id(det.object_id)
+            quad = quads.get(marker_id)
+            if quad is None:
+                results.append(None)
+                continue
+            try:
+                points_3d = np.asarray(self.marker_points_fn(marker_id), np.float64)
+            except (KeyError, LookupError):
+                results.append(None)
+                continue
+            ok, rvec, tvec, err = self._solve(quad, points_3d, frame)
+            if not ok:
+                results.append(None)
+                continue
+            rotation, _ = cv2.Rodrigues(rvec)
+            confidence = 1.0 / (1.0 + err)
+            if err > self.max_reproj_error_px:
+                confidence *= 0.25
+            results.append(
+                ObjectPose(
+                    object_id=det.object_id,
+                    object_class=det.object_class,
+                    position=tvec.ravel(),
+                    rotation=rotation,
+                    confidence=float(confidence),
+                    source="pnp",
+                    status="ok",
                 )
-            else:
-                out.append(pose)
-        return out
+            )
+        return results
