@@ -10,8 +10,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Connectivity tests
-        run: python -m unittest discover -s tests -v
+      - name: Install Python test dependencies
+        run: python -m pip install -r motion/requirements.txt -r tools/rerun/requirements.txt './objectsense[dev]'
+      - name: Python tests
+        run: python -m pytest tests objectsense/tests tools/digital_twin tools/rerun
       - name: Shell syntax
         run: |
           for script in ./*.sh scripts/*.sh tools/rerun/*.sh; do
