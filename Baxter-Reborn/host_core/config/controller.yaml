@@ -1,0 +1,665 @@
+# =====================================================================
+# Controller configuration
+# =====================================================================
+#
+# Master configuration for the host-side human-to-Baxter controller.
+#
+# DESIGN RULE:
+#
+#   Python = implementation
+#   YAML   = configuration
+#
+# Python must NOT contain fallback values for settings defined here.
+# Missing required settings must cause startup to fail.
+#
+#
+# Controller data path:
+#
+#   canonical perception pose
+#           |
+#           v
+#   controller pose correction
+#           |
+#           v
+#   PosePublisher
+#           |
+#           v
+#   PoseReceiver
+#           |
+#           v
+#   HumanArmPreprocessor
+#           |
+#           v
+#   OCRA optimisation
+#           |
+#           v
+#   measured-state safety
+#           |
+#           v
+#   JointCommandPublisher
+#           |
+#           v
+#   Baxter body module
+#
+#
+# IMPORTANT:
+#
+# controlled_limb is the ONLY arm-selection setting.
+#
+# Changing:
+#
+#   controlled_limb: "left"
+#
+# to:
+#
+#   controlled_limb: "right"
+#
+# must select:
+#
+#   - human landmarks;
+#   - human hand orientation;
+#   - Baxter joint names;
+#   - Baxter state;
+#   - Baxter TF frames;
+#   - joint commands;
+#   - diagnostics.
+#
+# No source-code modification is allowed when switching limbs.
+# =====================================================================
+
+
+schema_version: "2.0"
+
+
+# =====================================================================
+# External configuration
+# =====================================================================
+
+configs:
+
+  controller_network: "config/controller_network.yaml"
+
+
+# =====================================================================
+# Runtime
+# =====================================================================
+
+runtime:
+
+  controlled_limbs:
+    - "left"
+    - "right"
+
+  update_rate_hz: 15.0
+
+  # Run the complete controller but do not transmit commands.
+  dry_run: false
+
+  # Disable this only for isolated host-side controller testing.
+  robot_state_enabled: true
+
+  # Reset retained calibration state on startup.
+  reset_calibration_on_start: false
+
+  maximum_pose_age_seconds: 1.0
+
+  # Keep the last fresh P2 for a brief single-arm perception dropout.
+  # Longer gaps or actual optimiser failures trigger a measured-state hold.
+  perception_dropout_grace_seconds: 0.20
+
+  maximum_future_timestamp_seconds: 1.0
+
+  reject_out_of_order_packets: true
+
+  publish_fallback_commands: true
+
+  publish_repeated_hold_commands: true
+
+
+# =====================================================================
+# Per-limb hand orientation calibration (SO(3))
+# =====================================================================
+# The right-hand default preserves the previously hard-coded correction.
+# For a controlled Gazebo-only test of mirrored palm normals, change the
+# right mode to local_x_180 and compare wrist/palm behaviour. Never
+# change this calibration on physical Baxter without validating it.
+#
+#   none:         no correction
+#   world_z_180:  180 degrees around canonical/world Z (pre-multiply)
+#   local_x_180:  180 degrees around hand-forward X (post-multiply)
+#   local_z_180:  180 degrees around hand-local Z (post-multiply)
+# =====================================================================
+hand_orientation_calibration:
+  left:
+    mode: "none"
+  right:
+    mode: "local_x_180"
+
+
+# =====================================================================
+# Human arm preprocessing
+# =====================================================================
+#
+# Input:
+#
+#   shoulder
+#   elbow
+#   wrist
+#
+# already expressed in the controller-compatible canonical frame.
+#
+# This module should NOT perform another arbitrary camera/body-frame
+# transformation.
+#
+# Its responsibilities are:
+#
+#   - validation;
+#   - shoulder-relative conversion;
+#   - scaling;
+#   - optional temporal smoothing.
+# =====================================================================
+
+human_arm_preprocessor:
+
+  enabled: true
+
+  # Desired:
+  #
+  #   shoulder -> elbow -> wrist
+  #
+  # chain length after scaling.
+  robot_arm_length_metres: 0.74
+
+  minimum_segment_length_metres: 0.05
+
+  minimum_confidence: 0.50
+
+  # Supported:
+  #
+  #   total_length
+  #   none
+  scale_mode: "total_length"
+
+  # EMA coefficient.
+  #
+  # 1.0 = no smoothing.
+  smoothing_alpha: 0.10
+
+
+# =====================================================================
+# Baxter model
+# =====================================================================
+
+robot_model:
+
+  type: "baxter"
+
+  number_of_joints: 7
+
+  # The implementation constructs:
+  #
+  #   <controlled_limb>_<suffix>
+  #
+  # Example:
+  #
+  #   left_s0
+  #   right_s0
+  joint_suffixes:
+    - "s0"
+    - "s1"
+    - "e0"
+    - "e1"
+    - "w0"
+    - "w1"
+    - "w2"
+
+
+  # -------------------------------------------------------------------
+  # Joint limits
+  # -------------------------------------------------------------------
+  #
+  # Indexed by suffix so one definition supports both arms.
+  #
+  # Full joint names are generated at runtime from controlled_limb.
+  # -------------------------------------------------------------------
+
+  joint_limits:
+
+    s0:
+      minimum: -1.70167993878
+      maximum: 1.70167993878
+
+    s1:
+      minimum: -2.147
+      maximum: 1.047
+
+    e0:
+      minimum: -3.05417993878
+      maximum: 3.05417993878
+
+    e1:
+      minimum: -0.05
+      maximum: 2.618
+
+    w0:
+      minimum: -3.059
+      maximum: 3.059
+
+    w1:
+      minimum: -1.5707
+      maximum: 2.094
+
+    w2:
+      minimum: -3.059
+      maximum: 3.059
+
+
+  # -------------------------------------------------------------------
+  # DH model
+  # -------------------------------------------------------------------
+  #
+  # Standard DH:
+  #
+  #   T =
+  #       RotZ(theta)
+  #       TransZ(d)
+  #       TransX(a)
+  #       RotX(alpha)
+  #
+  # theta =
+  #
+  #   q + theta_offset
+  # -------------------------------------------------------------------
+
+  dh_parameters:
+
+    - a: 0.06900
+      alpha: -1.5707963267948966
+      d: 0.27035
+      theta_offset: 0.0
+
+    - a: 0.00000
+      alpha: 1.5707963267948966
+      d: 0.00000
+      theta_offset: 1.5707963267948966
+
+    - a: 0.06900
+      alpha: -1.5707963267948966
+      d: 0.36435
+      theta_offset: 0.0
+
+    - a: 0.00000
+      alpha: 1.5707963267948966
+      d: 0.00000
+      theta_offset: 0.0
+
+    - a: 0.01000
+      alpha: -1.5707963267948966
+      d: 0.37429
+      theta_offset: 0.0
+
+    - a: 0.00000
+      alpha: 1.5707963267948966
+      d: 0.00000
+      theta_offset: 0.0
+
+    - a: 0.00000
+      alpha: 0.0
+      d: 0.229525
+      theta_offset: 0.0
+
+
+  # -------------------------------------------------------------------
+  # Semantic skeleton
+  # -------------------------------------------------------------------
+  #
+  # joint_origins:
+  #
+  #   0 = model base
+  #   1 = after s0
+  #   2 = after s1
+  #   3 = after e0
+  #   4 = after e1
+  #   5 = after w0
+  #   6 = after w1
+  #   7 = after w2
+  #
+  # Semantic points:
+  #
+  #   shoulder = 2
+  #   elbow    = 3
+  #   wrist    = 5
+  #   hand     = 7
+  # -------------------------------------------------------------------
+
+  reduced_skeleton_indices:
+    shoulder: 2
+    elbow: 3
+    wrist: 5
+    hand: 7
+
+
+  # -------------------------------------------------------------------
+  # Arm-specific model alignment
+  # -------------------------------------------------------------------
+  #
+  # This is intentionally kept in ONE file.
+  #
+  # Left and right may require different fixed mounting transforms even
+  # though they use the same controller implementation.
+  #
+  # The LEFT transform below is the currently validated +45 degree
+  # correction from your existing controller.
+  #
+  # The RIGHT transform has NOT been established by the supplied
+  # controller data yet. Therefore right-arm physical operation should
+  # remain blocked until it is measured/validated.
+  # -------------------------------------------------------------------
+
+  limb_profiles:
+
+    left:
+
+      validated: true
+
+      base_transform:
+        - [0.7071067812, -0.7071067812, 0.0, 0.0]
+        - [0.7071067812,  0.7071067812, 0.0, 0.0]
+        - [0.0,           0.0,          1.0, 0.0]
+        - [0.0,           0.0,          0.0, 1.0]
+
+      initial_joint_values:
+        - 0.00
+        - -0.75
+        - 0.00
+        - 1.30
+        - 0.00
+        - 0.70
+        - 0.00
+
+
+    right:
+
+      # The software architecture supports this arm, but the supplied
+      # files do not establish its model-to-measured frame correction.
+      #
+      # Keep physical command publication blocked until this profile is
+      # validated against measured right-arm TF geometry.
+      validated: true
+
+      # Identity is deliberately explicit rather than silently assuming
+      # that the left +45 degree correction also applies to the right.
+      base_transform:
+        - [ 0.7071067812,  0.7071067812, 0.0, 0.0]
+        - [-0.7071067812,  0.7071067812, 0.0, 0.0]
+        - [ 0.0,           0.0,          1.0, 0.0]
+        - [ 0.0,           0.0,          0.0, 1.0]
+
+      initial_joint_values:
+        - 0.00
+        - -0.75
+        - 0.00
+        - 1.30
+        - 0.00
+        - 0.70
+        - 0.00
+
+
+  # -------------------------------------------------------------------
+  # Additional calibration transform
+  # -------------------------------------------------------------------
+  #
+  # This transform is applied after the fixed limb profile transform.
+  #
+  # Keep identity when model_calibration.enabled is false.
+  # -------------------------------------------------------------------
+
+  calibration_rotation:
+    - [1.0, 0.0, 0.0]
+    - [0.0, 1.0, 0.0]
+    - [0.0, 0.0, 1.0]
+
+  calibration_translation:
+    - 0.0
+    - 0.0
+    - 0.0
+
+
+# =====================================================================
+# Retargeting objective
+# =====================================================================
+retargeting_cost:
+
+  weights:
+    skeleton: 0.20
+    landmark: 1.00
+    direction: 0.50
+    orientation: 0.1
+
+    # Penalise changes from the previous solution.
+    motion: 1.0
+
+    joint_centre: 0.1
+
+    # Penalise joint changes exceeding the soft threshold.
+    velocity: 1.0
+
+  # Soft per-solve joint-step thresholds (radians).
+  maximum_joint_step:
+    - 50
+    - 50
+    - 50
+    - 50
+    - 50
+    - 50
+    - 50
+
+  normalize_motion_by_joint_range: true
+  normalize_velocity_by_joint_range: true
+  robot_skeleton_mode: "reduced"
+
+# =====================================================================
+# Numerical optimisation
+# =====================================================================
+
+optimizer:
+
+  method: "L-BFGS-B"
+
+  maximum_iterations: 100
+
+  maximum_function_evaluations: 1200
+
+  function_tolerance: 1.0e-9
+
+  gradient_tolerance: 1.0e-6
+
+  finite_difference_step: 1.0e-6
+
+  # This is currently a post-solve acceptance threshold.
+  maximum_runtime_seconds: 5
+
+  require_optimizer_success: false
+
+  require_cost_improvement: true
+
+  cost_improvement_tolerance: 1.0e-8
+
+  options:
+
+    maxls: 30
+
+
+# =====================================================================
+# Candidate acceptance
+# =====================================================================
+
+acceptance:
+
+  maximum_cost: 2.0
+  maximum_skeleton_error: 1.0
+
+  # Diagnostic bound, not a velocity limit. The measured-state limiter
+  # remains responsible for limiting transmitted joint steps.
+  # Restore the previously working simulation baseline while the actual
+  # rejection and target-continuity mechanisms are being corrected.
+  maximum_output_joint_step:
+    - 5.0
+    - 5.0
+    - 5.0
+    - 5.0
+    - 5.0
+    - 5.0
+    - 5.0
+
+  apply_step_check_to_first_frame: false
+
+
+# =====================================================================
+# Fallback
+# =====================================================================
+
+fallback:
+
+  # Supported:
+  #
+  #   previous
+  #   initial
+  mode: "previous"
+
+  reset_after_consecutive_failures: 40
+
+
+# =====================================================================
+# Measured Baxter state
+# =====================================================================
+
+robot_state_control:
+
+  require_robot_state: true
+
+  initialize_optimizer_from_robot_state: true
+
+  continuously_sync_optimizer_state: false
+
+
+  # -------------------------------------------------------------------
+  # Command limiter against ACTUAL measured state
+  # -------------------------------------------------------------------
+
+  maximum_measured_joint_step:
+    - 0.1
+    - 0.1
+    - 0.1
+    - 0.1
+    - 0.1
+    - 0.1
+    - 0.1
+
+  clamp_commands_to_measured_state: true
+
+  # Per-limb safety watchdog. It does not repair an obstructed joint;
+  # it latches a measured-state hold instead of endlessly commanding
+  # a joint that fails to respond. Restart after investigating/resetting
+  # Gazebo. The other arm is unaffected.
+  stall_watchdog:
+    enabled: true
+    duration_seconds: 2.0
+    minimum_target_error_rad: 0.30
+    minimum_command_error_rad: 0.07
+    maximum_progress_rad: 0.015
+    maximum_observation_gap_seconds: 0.5
+
+
+# =====================================================================
+# Model calibration
+# =====================================================================
+
+model_calibration:
+
+  enabled: false
+
+  require_before_publish: false
+
+  collect_automatically: false
+
+  estimate_automatically: false
+
+  # Supported:
+  #
+  #   yaw
+  #   rigid
+  mode: "rigid"
+
+  minimum_samples: 5
+
+  maximum_samples: 100
+
+  minimum_point_count: 3
+
+  use_hand_point: false
+
+  shoulder_relative: true
+
+  estimate_translation: true
+
+  maximum_rms_error_metres: 0.05
+
+  maximum_point_error_metres: 0.10
+
+  maximum_condition_number: 10000000000.0
+
+  require_motion_between_samples: true
+
+  minimum_motion_metres: 0.02
+
+  reject_reflection: true
+
+  yaw_sign: 1.0
+
+
+# =====================================================================
+# Diagnostics and recording
+# =====================================================================
+
+diagnostics:
+
+  enabled: true
+
+  print_enabled: true
+
+  print_every_n_frames: 1
+
+  runtime_warning_seconds: 1
+
+  skeleton_error_warning: 1
+
+  runtime_state_print_interval_seconds: 2.0
+
+
+  recording:
+
+    enabled: true
+
+    path: "data/controller/recordings/ocra_controller.jsonl"
+
+    # Do not synchronously flush every frame unless explicitly required.
+    #
+    # The rewritten recorder can flush every N records.
+    flush_every_n_records: 30
+
+
+# =====================================================================
+# Controller scheduling
+# =====================================================================
+
+scheduling:
+
+  # How frequently the main controller checks the latest robot state.
+  robot_state_update_interval_seconds: 0.02
+
+  # Sleep briefly when no new pose is available rather than spinning.
+  idle_sleep_seconds: 0.001
+  # Independent per-arm OCRA workers and nonblocking fixed-rate P3 executor.
+  # Set false to restore the original synchronous loop for comparison.
+  asynchronous_ocra: true

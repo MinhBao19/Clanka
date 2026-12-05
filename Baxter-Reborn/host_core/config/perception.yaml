@@ -1,0 +1,350 @@
+# =====================================================================
+# Perception pipeline configuration
+# =====================================================================
+#
+# This file is the master configuration for the complete perception
+# pipeline.
+#
+# Python code should NOT contain fallback values for settings defined
+# here. Missing required settings should cause startup to fail.
+#
+# Coordinate convention after transformation:
+#
+#   +x = forward
+#   +y = anatomical left
+#   +z = up
+#
+# Units:
+#
+#   positions  = metres
+#   velocities = metres / second
+#
+# =====================================================================
+
+
+schema_version: "2.0"
+
+
+# =====================================================================
+# External configuration files
+# =====================================================================
+
+configs:
+
+  camera: "config/camera.yaml"
+
+  mediapipe: "config/mediapipe.yaml"
+
+  network: "config/network.yaml"
+
+  controller_network: "config/controller_network.yaml"
+
+
+# =====================================================================
+# Landmark inference
+# =====================================================================
+
+inference:
+
+  # Run the pose landmarker.
+  pose:
+
+    enabled: true
+
+    # Run pose inference every N captured frames.
+    #
+    # 1 = every frame
+    # 2 = every second frame
+    # etc.
+    every_n_frames: 1
+
+
+  # Run the hand landmarker.
+  hands:
+
+    enabled: true
+
+    # Hand inference is more expensive and generally does not need to
+    # run at the same rate as the body pose estimator.
+    every_n_frames: 2
+
+
+  # Allow independent landmark models to execute concurrently.
+  parallel: true
+
+
+# =====================================================================
+# RealSense depth fusion
+# =====================================================================
+
+depth_fusion:
+
+  enabled: true
+
+  # Radius around the MediaPipe image landmark used when sampling
+  # aligned RealSense depth.
+  patch_radius: 3
+
+  minimum_depth_metres: 0.20
+
+  maximum_depth_metres: 5.00
+
+  # Minimum number of valid depth pixels required inside the patch.
+  minimum_valid_pixels: 3
+
+  # Reject depth patches whose local depth values vary excessively.
+  maximum_local_spread_metres: 0.15
+
+
+# =====================================================================
+# Skeleton filtering
+# =====================================================================
+
+skeleton_filter:
+  enabled: true
+  invalid_hold_seconds: 0.15
+  alpha_high: 0.60
+  alpha_low: 0.30
+  high_confidence: 0.80
+  minimum_confidence: 0.50
+  # Confidence of briefly held landmarks decays with their age, rather
+  # than dropping instantly to the detector's zero-confidence observation.
+  held_confidence_decay_per_second: 1.0
+
+
+# =====================================================================
+# Coordinate transformation
+# =====================================================================
+
+coordinate_transform:
+
+  enabled: true
+
+  # Confidence required for landmarks used to construct the canonical
+  # human body coordinate frame.
+  reference_confidence: 0.70
+
+  minimum_axis_length: 0.000001
+
+  # Use the nose only to report agreement with anatomical forward.
+  # Never invert the body axes to match noisy nose depth measurements.
+  use_nose_for_forward: true
+
+  swap_left_right: false
+
+
+  # -------------------------------------------------------------------
+  # RealSense source selection
+  # -------------------------------------------------------------------
+
+  realsense:
+
+    # Required proportion of valid arm landmarks before RealSense
+    # coordinates are considered usable.
+    minimum_arm_valid_ratio: 0.75
+
+    # Reject locally inconsistent depth patches before using metric 3D.
+    minimum_depth_quality: 0.05
+
+    # Number of consecutive valid frames required before switching
+    # from MediaPipe world coordinates to RealSense coordinates.
+    enable_after_frames: 5
+
+    # Number of consecutive invalid frames required before abandoning
+    # RealSense coordinates.
+    disable_after_frames: 10
+
+
+  # Quarantine OCRA for N frames after changing coordinate source.
+  # Never blend the two skeletons: their scale/origin can differ.
+  source_transition_frames: 8
+
+  # Source-aware anatomical and temporal plausibility checks.
+  # These deliberately allow generous adult arm-length variation.
+  pose_validation:
+    minimum_shoulder_span_metres: 0.15
+    maximum_shoulder_span_metres: 0.75
+    minimum_upper_arm_metres: 0.12
+    maximum_upper_arm_metres: 0.65
+    minimum_forearm_metres: 0.10
+    maximum_forearm_metres: 0.65
+    # Allowed change in elbow/wrist relative to the shoulder between frames:
+    # max_step + max_speed * dt. Excessive jumps invalidate only that arm.
+    maximum_relative_step_metres: 0.25
+    maximum_relative_speed_metres_per_second: 2.0
+    maximum_observation_gap_seconds: 0.60
+
+
+# =====================================================================
+# Hand processing
+# =====================================================================
+
+hand_processing:
+
+  enabled: true
+
+  # Minimum vector magnitude accepted while constructing hand axes.
+  minimum_axis_length: 0.00001
+
+  # Associate MediaPipe hands to pose wrists by image-space proximity.
+  # Avoid relying only on unstable handedness labels during two-hand motion.
+  association_max_image_distance: 0.18
+
+  orientation_filter:
+    smoothing_alpha: 0.40
+    maximum_angular_speed_deg_s: 420.0
+    jump_threshold_degrees: 115.0
+    jump_wrist_motion_metres: 0.06
+    jump_confirmation_frames: 3
+    confirmation_tolerance_degrees: 35.0
+    dropout_hold_seconds: 0.15
+    reset_after_seconds: 0.50
+
+
+# =====================================================================
+# Controller pose
+# =====================================================================
+
+controller_pose:
+
+  enabled: true
+
+  # Axis transformation applied ONLY to the pose sent to the robot
+  # controller.
+  #
+  # [x, y, z]
+  #
+  #  1.0 = preserve axis
+  # -1.0 = invert axis
+  #
+  # Keep this explicit while testing the human -> Baxter coordinate
+  # relationship.
+  axis_sign:
+    - 1.0
+    - 1.0
+    - 1.0
+
+
+# =====================================================================
+# Publishing
+# =====================================================================
+
+publishing:
+
+  # OCRA-specific upper_body_pose publisher.
+  controller:
+
+    enabled: true
+
+
+  # Generic human_pose UDP stream.
+  generic:
+
+    enabled: false
+
+
+# =====================================================================
+# Recording
+# =====================================================================
+
+recording:
+  enabled: false
+  output_directory: "data/recordings"
+  session_name: "perception"
+  save_jsonl: true
+  save_npz: true
+  flush_every: 30
+
+
+# =====================================================================
+# Visualisation
+# =====================================================================
+
+visualization:
+
+  dashboard:
+
+    enabled: true
+
+    window_name: "Baxter Human Imitation"
+
+    width: 1600
+    height: 900
+
+
+    human:
+
+      show_pose_landmarks: true
+
+      show_hand_landmarks: true
+
+      minimum_confidence: 0.30
+
+
+    gazebo:
+
+      enabled: false
+
+      # Host-side UDP listener.
+      host: "0.0.0.0"
+
+      port: 5010
+
+      buffer_size: 65507
+
+
+    pose_3d:
+
+      enabled: true
+
+      update_rate_hz: 3.0
+
+      position_key: "body_positions"
+
+      minimum_confidence: 0.30
+
+      show_pose_landmarks: true
+
+      show_hand_landmarks: true
+
+      show_landmark_ids: false
+
+      width: 1600
+      height: 500
+
+      view:
+
+        elevation_degrees: 12.0
+
+        azimuth_degrees: -70.0
+
+
+    status:
+
+      show_fps: true
+
+      show_camera_source: true
+
+      show_pose_source: true
+
+      show_controller_status: true
+
+# =====================================================================
+# Runtime
+# =====================================================================
+
+runtime:
+
+  # Number of frames used for the displayed FPS moving average.
+  fps_window_size: 30
+
+
+# =====================================================================
+# Debugging
+# =====================================================================
+
+debug:
+
+  enabled: false
+
+  interval_seconds: 1.0

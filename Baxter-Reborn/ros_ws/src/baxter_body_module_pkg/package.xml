@@ -1,0 +1,64 @@
+<?xml version="1.0"?>
+
+<package format="2">
+
+    <name>baxter_body_module_pkg</name>
+
+    <version>0.1.0</version>
+
+    <description>
+        Robot-side Baxter body module for receiving host joint commands,
+        applying safe arm position control, and publishing measured robot
+        state for controller feedback and evaluation.
+    </description>
+
+
+    <!-- ============================================================ -->
+    <!-- Maintainer                                                   -->
+    <!-- ============================================================ -->
+
+    <maintainer email="maintainer@example.com">
+        Baxter Reborn
+    </maintainer>
+
+
+    <!-- ============================================================ -->
+    <!-- License                                                      -->
+    <!-- ============================================================ -->
+
+    <license>MIT</license>
+
+
+    <!-- ============================================================ -->
+    <!-- Build system                                                 -->
+    <!-- ============================================================ -->
+
+    <buildtool_depend>catkin</buildtool_depend>
+
+
+    <!-- ============================================================ -->
+    <!-- ROS dependencies                                             -->
+    <!-- ============================================================ -->
+
+    <depend>rospy</depend>
+    <depend>std_msgs</depend>
+    <depend>geometry_msgs</depend>
+    <depend>sensor_msgs</depend>
+    <depend>tf</depend>
+
+
+    <!-- ============================================================ -->
+    <!-- Runtime                                                      -->
+    <!-- ============================================================ -->
+
+    <exec_depend>python</exec_depend>
+
+
+    <!-- ============================================================ -->
+    <!-- Export                                                       -->
+    <!-- ============================================================ -->
+
+    <export>
+    </export>
+
+</package>

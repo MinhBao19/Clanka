@@ -1,0 +1,396 @@
+# =====================================================================
+# Baxter Body Module Configuration
+# =====================================================================
+#
+# DESIGN RULE:
+#
+#   Python = implementation
+#   YAML   = settings
+#
+# The launch file loads this YAML under:
+#
+#   /baxter_body_module
+#
+# Therefore:
+#
+#   runtime:
+#     controlled_limb: "left"
+#
+# becomes:
+#
+#   /baxter_body_module/runtime/controlled_limb
+#
+#
+# To switch arms:
+#
+#   controlled_limb: "left"
+#
+# or:
+#
+#   controlled_limb: "right"
+#
+# No Python files should need modification.
+# =====================================================================
+
+
+schema_version: "1.0"
+
+
+# =====================================================================
+# Runtime
+# =====================================================================
+
+runtime:
+
+  # Supported:
+  #
+  #   left
+  #   right
+  controlled_limbs:
+    - "left"
+    - "right"
+
+  # false:
+  #   physical Baxter
+  #
+  # true:
+  #   Gazebo / simulated Baxter
+  simulation: false
+
+  # Enable Baxter when the body module starts.
+  enable_robot_on_start: true
+
+  # Disable Baxter on shutdown only if this package originally enabled it.
+  disable_robot_on_shutdown: false
+
+  # Robot-side command execution loop.
+  command_update_rate_hz: 50.0
+
+  # Measured robot-state publishing rate.
+  state_publish_rate_hz: 20.0
+
+
+# =====================================================================
+# Robot model
+# =====================================================================
+
+robot:
+
+  # Full names are constructed automatically:
+  #
+  #   <controlled_limb>_<suffix>
+  #
+  # Example:
+  #
+  #   left_s0
+  #   right_s0
+  #
+  joint_suffixes:
+    - "s0"
+    - "s1"
+    - "e0"
+    - "e1"
+    - "w0"
+    - "w1"
+    - "w2"
+
+
+# =====================================================================
+# Host joint-command input
+# =====================================================================
+
+joint_command:
+
+  # -------------------------------------------------------------------
+  # UDP receiver
+  # -------------------------------------------------------------------
+
+  receiver:
+
+    # Listen on every interface inside the ROS/container environment.
+    bind_host: "0.0.0.0"
+
+    # Must match:
+    #
+    # host_core/config/controller_network.yaml
+    #
+    # joint_command:
+    #   publisher:
+    #     destination_port: 5007
+    bind_port: 5007
+
+    socket_timeout_seconds: 0.05
+
+    maximum_packet_size_bytes: 65535
+
+    reject_out_of_order: true
+
+
+  # -------------------------------------------------------------------
+  # Incoming packet validation
+  # -------------------------------------------------------------------
+
+  validation:
+
+    required_message_type: "robot_joint_command"
+
+    required_control_mode: "position"
+
+    # Reject packets whose host wall-clock timestamp is older than this.
+    maximum_command_age_seconds: 0.50
+
+    require_valid_flag: true
+
+
+  # -------------------------------------------------------------------
+  # Command-stream timeout
+  # -------------------------------------------------------------------
+
+  timeout:
+
+    # Robot-side timeout uses local monotonic receive time.
+    command_timeout_seconds: 5
+
+    # Supported:
+    #
+    #   hold
+    #       continue commanding the last accepted safe target
+    #
+    #   stop
+    #       stop issuing new set_joint_positions() calls
+    #
+    mode: "hold"
+
+
+# =====================================================================
+# Baxter joint control
+# =====================================================================
+
+control:
+
+  enabled: true
+
+  # Currently supported:
+  #
+  #   position
+  mode: "position"
+
+  # Baxter SDK normalized position speed:
+  #
+  #   0.0 < value <= 1.0
+  position_speed: 0.20
+
+
+  # -------------------------------------------------------------------
+  # Maximum robot-side joint change per command
+  # -------------------------------------------------------------------
+  #
+  # This is the FINAL safety boundary.
+  #
+  # Even if the host OCRA controller generates a large step, the ROS
+  # side clamps it relative to the actual measured Baxter state.
+  #
+  maximum_joint_step_rad:
+
+    s0: 0.5
+    s1: 0.5
+    e0: 0.5
+    e1: 0.5
+    w0: 0.5
+    w1: 0.5
+    w2: 0.5
+
+
+  # -------------------------------------------------------------------
+  # Joint limits
+  # -------------------------------------------------------------------
+  #
+  # These should remain consistent with the limits in controller.yaml.
+  #
+  joint_limits:
+
+    s0:
+      minimum: -1.7016
+      maximum: 1.7016
+
+    s1:
+      minimum: -2.1470
+      maximum: 1.0470
+
+    e0:
+      minimum: -3.0541
+      maximum: 3.0541
+
+    e1:
+      minimum: -0.0500
+      maximum: 2.6180
+
+    w0:
+      minimum: -3.0590
+      maximum: 3.0590
+
+    w1:
+      minimum: -1.5707
+      maximum: 2.0940
+
+    w2:
+      minimum: -3.0590
+      maximum: 3.0590
+
+
+  # -------------------------------------------------------------------
+  # Safety behaviour
+  # -------------------------------------------------------------------
+
+  safety:
+
+    clamp_to_joint_limits: true
+
+    clamp_to_maximum_step: true
+
+    reject_non_finite_commands: true
+
+
+# =====================================================================
+# Measured Baxter state output
+# =====================================================================
+
+robot_state:
+
+  enabled: true
+
+
+  # -------------------------------------------------------------------
+  # UDP destinations
+  # -------------------------------------------------------------------
+
+  destinations:
+
+    # Host controller feedback.
+    controller:
+
+      enabled: true
+
+      # With Docker --network host and host_core on the same computer,
+      # localhost is correct.
+      host: "127.0.0.1"
+
+      # Must match controller_network.yaml:
+      #
+      # robot_state:
+      #   receiver:
+      #     bind_port: 5010
+      port: 5010
+
+
+    # Independent evaluation stream.
+    evaluation:
+
+      enabled: true
+
+      host: "127.0.0.1"
+
+      # Must match evaluation.yaml:
+      #
+      # robot_state:
+      #   bind_port: 5011
+      port: 5011
+
+
+  # -------------------------------------------------------------------
+  # State packet content
+  # -------------------------------------------------------------------
+
+  include_joint_positions: true
+
+  include_semantic_points: true
+
+  include_endpoint_pose: true
+
+  # Keep enabled even though some physical-Baxter collision information
+  # may currently be unavailable.
+  #
+  # Unknown values are sent as null rather than pretending no collision
+  # occurred.
+  include_collision_state: true
+
+
+# =====================================================================
+# Baxter TF frame naming
+# =====================================================================
+
+frames:
+
+  # Common robot-fixed reference frame available in Baxter simulation.
+  reference: "torso"
+
+  shoulder_suffix: "lower_shoulder"
+
+  elbow_suffix: "lower_elbow"
+
+  wrist_suffix: "lower_forearm"
+
+  hand_suffix: "hand"
+
+
+# =====================================================================
+# TF lookup
+# =====================================================================
+
+tf:
+
+  lookup_timeout_seconds: 0.05
+
+  # false:
+  #   request transform at the current ROS time
+  #
+  # true:
+  #   use rospy.Time(0), i.e. latest available transform
+  #
+  # For Baxter, true may be more tolerant if TF timestamp timing causes
+  # extrapolation problems.
+  allow_last_available_transform: true
+
+
+# =====================================================================
+# Collision / safety monitoring
+# =====================================================================
+
+collision:
+
+  enabled: true
+
+  # Supported:
+  #
+  #   baxter
+  #   gazebo
+  #   none
+  #
+  # At the moment the Baxter backend intentionally reports unavailable
+  # fields where the physical robot does not expose sufficient data.
+  source: "baxter"
+
+  publish_contact_state: true
+
+  publish_self_collision_state: true
+
+  publish_environment_collision_state: true
+
+  # Physical Baxter does not currently provide a complete geometric
+  # minimum-clearance measurement through this package.
+  publish_minimum_clearance: false
+
+
+# =====================================================================
+# Logging
+# =====================================================================
+
+logging:
+
+  command_statistics: true
+
+  state_statistics: true
+
+  print_interval_seconds: 5.0
+
+  print_rejected_commands: true

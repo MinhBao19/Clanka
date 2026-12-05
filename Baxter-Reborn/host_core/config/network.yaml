@@ -1,0 +1,57 @@
+# =====================================================================
+# Generic perception output network configuration
+# =====================================================================
+#
+# This stream is NOT the OCRA controller stream.
+#
+# Used for:
+#
+#   PacketBuilder
+#       |
+#       v
+#   UdpSender
+#       |
+#       v
+#   semantic module / generic consumer
+#
+# OCRA communication uses:
+#
+#   config/controller_network.yaml
+# =====================================================================
+
+
+schema_version: "2.0"
+
+
+network:
+
+  protocol: "udp"
+
+
+  udp:
+
+    host: "127.0.0.1"
+
+    port: 5006
+
+    buffer_size: 65535
+
+    timeout_seconds: 1.0
+
+    max_fps: 30.0
+
+
+  packet:
+
+    version: 1
+
+    compress: false
+
+
+  ros_bridge:
+
+    enabled: true
+
+    frame_id: "human_body_frame"
+
+    publish_rate_hz: 30.0

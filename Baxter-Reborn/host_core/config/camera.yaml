@@ -1,0 +1,89 @@
+# =====================================================================
+# Camera configuration
+# =====================================================================
+#
+# Supported camera types:
+#
+#   opencv
+#   realsense
+#
+# No camera settings should be hard-coded inside camera.py.
+#
+# =====================================================================
+
+
+schema_version: "2.0"
+
+
+camera:
+
+  # -------------------------------------------------------------------
+  # Active camera
+  # -------------------------------------------------------------------
+
+  type: "OpenCV"
+
+
+  # -------------------------------------------------------------------
+  # Common capture behaviour
+  # -------------------------------------------------------------------
+
+  capture:
+
+    # Flip the RGB image horizontally before it enters the perception
+    # pipeline.
+    #
+    # This affects actual perception input, not only display.
+    mirror_image: false
+
+
+  # -------------------------------------------------------------------
+  # Standard OpenCV camera
+  # -------------------------------------------------------------------
+
+  opencv:
+
+    device_index: 0
+
+    width: 1280
+
+    height: 720
+
+    fps: 30
+
+
+  # -------------------------------------------------------------------
+  # Intel RealSense
+  # -------------------------------------------------------------------
+
+  realsense:
+
+    width: 1280
+
+    height: 720
+
+    fps: 30
+
+    # Frames discarded after camera startup while exposure and depth
+    # stabilise.
+    warmup_frames: 30
+
+    # Maximum time to wait for a RealSense frame set.
+    timeout_ms: 5000
+
+    # null = use the first available RealSense device.
+    #
+    # Set this to the camera serial number when a specific device must
+    # be selected.
+    serial_number: null
+
+
+  # -------------------------------------------------------------------
+  # Camera diagnostics
+  # -------------------------------------------------------------------
+
+  diagnostics:
+
+    print_device_info: true
+
+    print_stream_info: true

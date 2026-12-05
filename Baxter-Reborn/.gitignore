@@ -1,0 +1,58 @@
+# ROS generated folders everywhere
+build/
+devel/
+install/
+log/
+logs/
+
+**/build/**
+**/devel/**
+**/install/**
+**/log/**
+**/logs/**
+
+# Catkin metadata
+.catkin_tools/
+**/.catkin_tools/**
+.catkin_workspace
+**/.catkin_workspace
+
+# Python cache
+__pycache__/
+**/__pycache__/**
+*.pyc
+*.pyo
+
+# ROS/runtime files
+*.bag
+*.log
+
+# IDE files
+.vscode/
+.idea/
+
+# Baxter SDK/dependency packages
+ros_ws/src/baxter/
+ros_ws/src/baxter_tools/
+ros_ws/src/baxter_interface/
+ros_ws/src/baxter_examples/
+ros_ws/src/baxter_common/
+ros_ws/src/baxter_simulator/
+
+# rosinstall metadata
+ros_ws/src/.rosinstall
+ros_ws/src/.rosinstall.bak
+
+__pycache__/
+*.pyc
+build/
+devel/
+
+# Python Virtual Environments
+venv/
+.venv/
+env/
+.env/
+
+*.csv
+*.jsonl

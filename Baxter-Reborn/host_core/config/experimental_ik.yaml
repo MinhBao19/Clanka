@@ -1,0 +1,19 @@
+# EXPERIMENTAL; never enable on physical Baxter without separate validation.
+# Normal startup without --experimental-config remains unchanged OCRA.
+schema_version: "1.0"
+backend: "cma_es"   # cma_es | de | nn | hybrid
+
+evolution:
+  max_evaluations: 180
+  max_seconds: 1.0
+  population: 12
+  sigma: 0.22
+  random_seed: 42
+
+neural:
+  # Relative to the directory containing this config file.
+  checkpoints:
+    left: "../data/learning/ik_left.pt"
+    right: "../data/learning/ik_right.pt"
+  # Hybrid runs CMA-ES when NN's full OCRA-style objective exceeds this.
+  hybrid_refine_threshold_cost: 0.12

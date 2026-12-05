@@ -1,0 +1,21 @@
+# Offline evaluation only; does not connect to Baxter or ROS.
+output_directory: evaluation
+plots: true
+# Maximum allowed separation between human-reference and measured-robot pose samples.
+maximum_pose_pair_gap_seconds: 0.15
+
+# Spectral analysis must remain below input/output Nyquist frequency.
+analysis_rate_hz: 5.0
+high_frequency_cutoff_hz: 1.0
+maximum_lag_seconds: 1.0
+
+# Stage-labelled evaluation output in evaluation/plots/01_... through 10_...
+pipeline_evaluation:
+  enabled: true
+  # Never interpolate across missing human-input/command gaps larger than this.
+  maximum_interpolation_gap_seconds: 0.7
+  # Savitzky-Golay derivative estimation on contiguous observed windows.
+  derivative_window_samples: 9
+  # Flag P1→P2 Cartesian accuracy provisional if recorded Baxter geometry
+  # disagrees with configured forward kinematics by more than this.
+  maximum_fk_wrist_residual_metres: 0.05

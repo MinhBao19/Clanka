@@ -1,0 +1,7 @@
+string arm
+geometry_msgs/PointStamped target
+---
+bool success
+float64 error
+sensor_msgs/JointState solution
+string message

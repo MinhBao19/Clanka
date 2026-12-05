@@ -1,0 +1,8 @@
+string arm
+geometry_msgs/PoseStamped target
+---
+bool success
+float64 position_error
+float64 orientation_error
+sensor_msgs/JointState solution
+string message

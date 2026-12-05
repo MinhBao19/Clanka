@@ -1,0 +1,60 @@
+# V2 dataset ONLY: does not train a model or publish robot commands.
+# Kept separate from V1 config/learning.yaml and V1 data outputs.
+schema_version: "2.0"
+
+dataset:
+  experiments_directory: "data/experiments"
+  output_directory: "data/learning/datasets_v2"
+  controller_input_filename: "controller_input.jsonl"
+  commands_filename: "commands.jsonl"
+  controller_config_filename: "controller_config.yaml"
+  limbs: ["left", "right"]
+  history_steps: 3
+  joint_history_steps: 3
+  maximum_history_gap_seconds: 0.8
+  maximum_joint_history_gap_seconds: 0.8
+  maximum_latest_command_age_seconds: 0.5
+  maximum_source_timestamp_difference_seconds: 0.001
+  minimum_confidence: 0.5
+  require_accepted: true
+  strict_joint_limits: true
+  train_fraction: 0.7
+  validation_fraction: 0.15
+  test_fraction: 0.15
+  # Conservative: >= max((history_steps-1)*pose_gap,
+  #                     (joint_history_steps-1)*command_gap + latest_command_age)
+  purge_gap_seconds: 3.0
+  random_seed: 42
+
+features:
+  use_hand_orientation: true
+  include_elbow_angle: true
+  include_segment_lengths: true
+  include_confidence: true
+  include_limb_one_hot: true
+  include_history_age_seconds: true
+
+# V2 supervised model and evaluation. Does not alter V1's config/learning.yaml.
+model:
+  hidden_dimensions: [128, 64]
+  activation: "relu"
+  dropout: 0.10
+
+training:
+  epochs: 150
+  batch_size: 64
+  learning_rate: 0.0005
+  weight_decay: 0.001
+  early_stopping_patience: 25
+  huber_beta: 1.0
+  target_std_floor_rad: 0.05
+  # Soft penalty on predicted P2 positions outside Baxter's recorded limits.
+  # Velocity/acceleration limits are NOT applied to the raw P2 supervision.
+  joint_limit_loss_weight: 1.0
+  gradient_clip_norm: 2.0
+  device: "gpu"
+  checkpoint_path: "data/learning/checkpoints/retargeting_v2_best.pt"
+  history_path: "data/learning/evaluation_v2/training_history.json"
+
+evaluation:
+  output_directory: "data/learning/evaluation_v2"

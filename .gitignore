@@ -65,3 +65,13 @@ Thumbs.db
 # Original portable extraction, retained locally as reference only.
 # The active native viewer is in rerun/ and the bridge is in tools/rerun/.
 /Baxter-Connect-v0.6.1-Portable-20261204-153649-20261204T045003Z-1-001/
+
+# Baxter-Reborn generated files
+Baxter-Reborn/.venv/
+Baxter-Reborn/host_core/data/
+Baxter-Reborn/ros_ws/build/
+Baxter-Reborn/ros_ws/devel/
+Baxter-Reborn/ros_ws/install/
+Baxter-Reborn/ros_ws/logs/
+__pycache__/
+*.pyc

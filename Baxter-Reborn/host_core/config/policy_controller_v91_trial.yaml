@@ -1,0 +1,21 @@
+# Independent V9 Pose-to-Action controller. This is NOT an IK controller.
+# Relative checkpoint paths are resolved from the directory of this YAML.
+schema_version: "1.0"
+backend: "neural"  # neural | evolutionary
+policy:
+  checkpoints:
+    left: "../data/learning/policies/left_teacher_v91.pt"
+    right: "../data/learning/policies/right_teacher_v91.pt"
+  maximum_action_rad: 0.06
+  maximum_cost_increase: 0.01
+  require_improvement: true
+  # CEM evolutionary action MPC uses FK surrogate, NOT Gazebo dynamics.
+  evolutionary_horizon: 3
+  evolutionary_population: 24
+  evolutionary_iterations: 5
+  evolutionary_sigma: 0.035
+  evolutionary_action_penalty: 0.02
+  evolutionary_seed: 42
+  # Optional; not yet consistently better than cold-start on recorded targets.
+  evolutionary_warm_start: false
+  maximum_policy_seconds: 0.05

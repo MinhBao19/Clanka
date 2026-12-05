@@ -1,0 +1,40 @@
+schema_version: "2.0"
+
+mediapipe:
+
+  pose:
+    model_path: "models/pose_landmarker_full.task"
+
+    delegate: "gpu"
+
+    num_poses: 1
+
+    confidence:
+      detection: 0.50
+      presence: 0.50
+      tracking: 0.50
+
+    output_segmentation_masks: false
+
+
+  hand:
+    model_path: "models/hand_landmarker.task"
+
+    delegate: "gpu"
+
+    num_hands: 2
+
+    confidence:
+      detection: 0.50
+      presence: 0.50
+      tracking: 0.50
+
+
+  smoothing:
+    enabled: true
+
+    alpha_high: 0.60
+    alpha_low: 0.30
+
+    high_confidence: 0.80
+    minimum_confidence: 0.50

@@ -1,0 +1,79 @@
+schema_version: "1.0"
+
+
+# =====================================================================
+# Human pose transport
+# =====================================================================
+
+pose:
+
+  publisher:
+    destination_host: "127.0.0.1"
+    destination_port: 5005
+    max_fps: 15.0
+
+  receiver:
+    bind_host: "127.0.0.1"
+    bind_port: 5005
+    socket_timeout_seconds: 0.05
+    maximum_packet_size_bytes: 65535
+
+
+# =====================================================================
+# Robot command transport
+# =====================================================================
+
+joint_command:
+
+  publisher:
+    destination_host: "127.0.0.1"
+    destination_port: 5007
+    max_fps: 15.0
+
+
+# =====================================================================
+# Measured robot-state transport
+# =====================================================================
+
+robot_state:
+
+  receiver:
+    bind_host: "127.0.0.1"
+    bind_port: 5010
+    socket_timeout_seconds: 0.20
+    state_timeout_seconds: 0.50
+    maximum_packet_size_bytes: 65535
+    reject_out_of_order: true
+    require_semantic_points: true
+    require_endpoint_pose: true
+
+  publisher:
+    destination_host: "127.0.0.1"
+    controller_destination_port: 5010
+    publish_rate_hz: 20.0
+    include_semantic_points: true
+    include_endpoint_pose: true
+
+
+# =====================================================================
+# Evaluation robot-state stream
+# =====================================================================
+
+evaluation:
+
+  enabled: true
+  destination_host: "127.0.0.1"
+  destination_port: 5011
+
+
+# =====================================================================
+# Baxter frame naming
+# =====================================================================
+
+frames:
+
+  reference: "base"
+  shoulder_suffix: "lower_shoulder"
+  elbow_suffix: "lower_elbow"
+  wrist_suffix: "lower_forearm"
+  hand_suffix: "hand"

@@ -1,0 +1,51 @@
+<launch>
+
+    <!-- ============================================================ -->
+    <!-- Baxter Body Module                                          -->
+    <!-- ============================================================ -->
+
+    <arg
+        name="config_file"
+        default="$(find baxter_body_module_pkg)/config/body_module.yaml"
+    />
+
+
+    <!-- ============================================================ -->
+    <!-- Configuration                                                -->
+    <!-- ============================================================ -->
+
+    <rosparam
+        command="load"
+        file="$(arg config_file)"
+        ns="baxter_body_module"
+    />
+
+
+    <!-- ============================================================ -->
+    <!-- Joint Command Controller                                     -->
+    <!-- ============================================================ -->
+
+    <node
+        pkg="baxter_body_module_pkg"
+        type="run_joint_controller.py"
+        name="baxter_joint_command_controller"
+        output="screen"
+        respawn="false"
+        required="false"
+    />
+
+
+    <!-- ============================================================ -->
+    <!-- Robot State Publisher                                        -->
+    <!-- ============================================================ -->
+
+    <node
+        pkg="baxter_body_module_pkg"
+        type="run_robot_state_publisher.py"
+        name="baxter_robot_state_publisher"
+        output="screen"
+        respawn="false"
+        required="false"
+    />
+
+</launch>
