@@ -120,7 +120,7 @@ For a separate SDK host, copy the agent and token from the repository root.
 
 ```bash
 ssh ruser@192.168.0.10 'mkdir -p ~/clanka-twin'
-scp -p tools/digital_twin/{ros_agent,baxter_arm,core,compat,http_util}.py \
+scp -p tools/digital_twin/{ros_agent,baxter_arm,core,compat,http_util,joint_udp}.py \
   .env.twin ruser@192.168.0.10:clanka-twin/
 ```
 
@@ -172,6 +172,54 @@ IK solutions and viewport drags pass through the same checked joint route.
 Clear the workspace and maintain access to the physical emergency stop before
 controlling hardware; enabled motors do not establish collision-free motion.
 
+## Stream RobotSim arm poses over UDP
+
+Use Studio or another RobotSim controller to move the simulated Baxter. The
+pose exporter reads all 14 simulated arm angles in radians from the direct
+RobotSim API and sends them to the ROS agent at up to 20 Hz. Stop the two-way
+twin gateway and other physical motion controllers before starting the stream.
+Start with the simulated and physical arms aligned. Every commanded angle must
+stay within 0.25 rad of its measured angle. Move the simulated arms slowly so
+the physical arms can track at their 0.2 rad/s speed limit.
+
+On a machine running both RobotSim and the Kinetic SDK agent, opt in to the
+UDP listener on port 5007, the joint command port used in connection profiles.
+Use your SDK host's wired IP for `--local-ip`. For a motion-free listener check,
+omit `--motion`. The agent can authenticate datagrams in follow mode and rejects
+drive leases until you switch to motion mode.
+
+```bash
+./tools/digital_twin/start-kinetic.sh --robot-ip 192.168.0.10 --local-ip 192.168.0.20 \
+  --motion --command-port 5007
+```
+
+In another terminal on the simulator computer, run the sender from the
+repository root. It opens the exclusive drive lease and starts sending the
+current pose immediately. The sender requires the project's motion dependencies,
+checks that all starting angles agree within 0.01 rad, and samples the path from
+measured angles to each target for modeled self-contact. Clear the workspace and
+keep the emergency stop accessible before starting it.
+
+```bash
+source .env.twin
+.venv/bin/python tools/digital_twin/send_sim_pose.py
+```
+
+For a separate SDK host, set `SDK_IP` to that host's reachable IPv4 address and
+run `python ros_agent.py --command-port 5007 --command-bind "$SDK_IP"` there.
+Keep the [SSH tunnel](#remote-sdk-and-ssh-tunnel) open for HTTP lease control and
+run the sender with `--command-host SDK_IP` so joint commands travel directly
+over the private network to the SDK host. The Kinetic launcher also supports
+`--command-bind`. Use the same `--command-port` on both ends for a custom port.
+Use `--simulator http://127.0.0.1:PORT` or `--agent http://127.0.0.1:PORT` for
+custom local HTTP ports.
+
+Ctrl+C ends the stream and releases its lease. A missing acknowledgement,
+rejected target, or simulator API error stops the exporter. The ROS agent's
+250 ms command watchdog expires the lease if valid commands stop arriving.
+Large pose changes, including simulator resets, can exceed the allowed joint
+step and stop the stream. Restart the exporter to begin a new lease.
+
 ## Hand guidance and stopping
 
 **drive** accepts digital arm edits while measured positions supply feedback.
@@ -216,8 +264,9 @@ differ under gravity/contacts. This is not calibrated force reflection or exact
 pose injection. Age uses local monotonic arrival times rather than synchronized
 source clocks.
 
-Both services bind to loopback. Agent/control requests require the shared
-secret; native viewer commands use the trusted local gateway. ROS networking
+The gateway and agent HTTP services bind to loopback. Agent/control requests
+require the shared secret; native viewer commands use the trusted local
+gateway. The optional UDP receiver also defaults to loopback. ROS networking
 between the agent and Baxter uses the existing SDK configuration.
 
 ## Monitor Baxter in the stock Rerun viewer
@@ -253,6 +302,16 @@ Agent endpoints use `Authorization: Bearer $BAXTER_TWIN_TOKEN`:
 - `POST /command` with `session` and `positions` validates and refreshes the
   250 ms command lease.
 - `POST /stop` with `{}` invalidates the session and pending targets.
+
+With the UDP receiver enabled, `POST /arm` with `{"transport":"udp"}`
+requests an exclusive both-arm lease. Each datagram contains a 32-byte binary
+HMAC-SHA256 signature followed by a UTF-8 JSON object with `session`, a
+strictly increasing integer `sequence`, and `positions` containing all 14 arm
+joints. The sender starts numbering at zero. The signature covers the JSON
+bytes and uses `BAXTER_TWIN_TOKEN` as its key. The receiver replies in the same
+signed format with `session`, `sequence` and `accepted`, plus `error` on command rejection.
+Packets are limited to 1,200 bytes. End the lease with `POST /stop` and its
+`session`.
 
 The [tabletop controller](../../interface/README.md#run-a-tabletop-command-on-baxter)
 uses an exclusive, single-arm lease. Start the ROS agent with

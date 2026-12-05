@@ -10,7 +10,7 @@ def positions(values, limits, complete=False):
     if not isinstance(values, dict) or not values or set(values) - set(JOINTS):
         raise ValueError('Only named Baxter arm joints are supported')
     if complete and set(values) != set(JOINTS):
-        raise ValueError('Feedback must contain all 14 arm joints')
+        raise ValueError('Expected all 14 Baxter arm joints')
     result = {}
     for name, value in values.items():
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -40,6 +40,8 @@ class ArmGate:
         self.last_tick = None
         self.session = None
         self.arm = None
+        self.transport = None
+        self.sequence = -1
         self.fault = None
 
     def feedback(self, values, now):
@@ -53,30 +55,39 @@ class ArmGate:
                 and all(not pressed and now - at < 0.3
                         for pressed, at in self.cuff.values()))
 
-    def begin(self, session, now, arm=None):
+    def begin(self, session, now, arm=None, transport='http'):
         with self.lock:
             if not self.allow_motion or not self.ready(now):
                 raise ValueError('Motion disabled, stale ROS feedback, fault, or cuff pressed')
             if arm not in (None, 'left', 'right'):
                 raise ValueError('Choose left or right arm')
-            if self.session and (arm is not None or self.arm is not None):
+            if self.session and (arm is not None or self.arm is not None
+                                 or transport == 'udp' or self.transport == 'udp'):
                 raise ValueError('Another drive session is active')
             self.stop()
             self.session, self.arm, self.fault = session, arm, None
-            self.deadline = now + 0.25
+            self.transport = transport
+            self.deadline = now + 0.25 if arm is not None or transport == 'udp' else float('inf')
 
     def stop(self):
         with self.lock:
             self.session = self.target = None
             self.arm = None
+            self.transport = None
+            self.sequence = -1
             self.last_output = self.last_tick = None
 
-    def command(self, values, session, now):
+    def command(self, values, session, now, sequence=None):
         with self.lock:
             if (not session or session != self.session or self.fault or not self.ready(now)
-                    or ((self.arm is not None or self.target is not None) and now >= self.deadline)):
+                    or now >= self.deadline):
                 raise ValueError('Drive session invalid or robot not ready')
-            checked = positions(values, self.limits)
+            udp = self.transport == 'udp'
+            if udp != (sequence is not None):
+                raise ValueError('Command transport does not match the drive session')
+            if udp and sequence <= self.sequence:
+                raise ValueError('UDP sequence must increase')
+            checked = positions(values, self.limits, complete=udp)
             if self.arm and any(not name.startswith(self.arm + '_') for name in checked):
                 raise ValueError('Command is outside the armed limb')
             if any(abs(value - self.actual[name]) > 0.25 for name, value in checked.items()):
@@ -86,12 +97,14 @@ class ArmGate:
                                          if self.arm is None or n.startswith(self.arm + '_')})
             target.update(checked)
             self.target, self.deadline = target, now + 0.25
+            if udp:
+                self.sequence = sequence
 
     def output(self, now):
         with self.lock:
             if not self.session:
                 return None
-            if not self.ready(now) or ((self.arm is not None or self.target is not None) and now >= self.deadline):
+            if not self.ready(now) or now >= self.deadline:
                 self.fault = 'Feedback/command watchdog, disabled robot, or cuff pressed'
                 self.stop()
                 return None

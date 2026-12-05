@@ -14,6 +14,8 @@ The agent listens on 127.0.0.1:8766 and follows physical joint feedback by defau
   --motion                Accept physical motion commands
   --electric-gripper ARM  Expose a calibrated left or right electric gripper
                           in motion mode. Repeat for both arms.
+  --command-port PORT     Listen for joint commands over UDP
+  --command-bind IP       Bind the UDP listener to this IPv4 address (default 127.0.0.1)
   -h, --help              Show this help
 
 Environment defaults: BAXTER_ROBOT_IP, BAXTER_LOCAL_IP, BAXTER_ROBOT_HOSTNAME.
@@ -30,13 +32,14 @@ robot_ip=${BAXTER_ROBOT_IP:-192.168.0.10}
 local_ip=${BAXTER_LOCAL_IP:-192.168.0.20}
 robot_hostname=${BAXTER_ROBOT_HOSTNAME:-}
 motion=0
+electric_gripper=0
 agent_args=()
 
 while (( $# )); do
     case "$1" in
         -h|--help) usage; exit 0 ;;
         --motion) motion=1; shift ;;
-        --robot-ip|--local-ip|--robot-hostname|--electric-gripper)
+        --robot-ip|--local-ip|--robot-hostname|--electric-gripper|--command-port|--command-bind)
             [[ -n ${2:-} && $2 != -* ]] || fail "$1 requires a value"
             case "$1" in
                 --robot-ip) robot_ip=$2 ;;
@@ -44,8 +47,10 @@ while (( $# )); do
                 --robot-hostname) robot_hostname=$2 ;;
                 --electric-gripper)
                     [[ $2 == left || $2 == right ]] || fail 'choose the left or right gripper'
+                    electric_gripper=1
                     agent_args+=("$1" "$2")
                     ;;
+                --command-port|--command-bind) agent_args+=("$1" "$2") ;;
             esac
             shift 2
             ;;
@@ -54,7 +59,7 @@ while (( $# )); do
 done
 
 if (( !motion )); then
-    (( ${#agent_args[@]} == 0 )) || fail '--electric-gripper requires --motion'
+    (( !electric_gripper )) || fail '--electric-gripper requires --motion'
     agent_args+=(--follow-only)
 fi
 
