@@ -269,7 +269,8 @@ class AgentClient:
             for name, value in target.items():
                 lo, hi = state["limits"][name]
                 if not lo <= value <= hi:
-                    raise ValueError(f"Sample {index}: {name} is outside Baxter's joint limits.")
+                    raise ValueError(f"Sample {index}: {name} target {value:.4f} rad is outside "
+                                     f"Baxter's joint limits [{lo:.4f}, {hi:.4f}] rad.")
             if index == 0:
                 joint = max(target, key=lambda n: abs(target[n] - state["positions"][n]))
                 error = abs(target[joint] - state["positions"][joint])

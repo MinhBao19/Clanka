@@ -14,6 +14,19 @@ from .hardware import (
     AgentClient, MAX_AGE, MAX_DURATION, PERIOD, SETTLE_TOLERANCE, TRACKING_TOLERANCE, Program, _distance, wait_for_sample,
 )
 
+START_TOLERANCE = 0.01
+
+
+def _tracking_distance(measured, target, index):
+    limit = START_TOLERANCE if index == 0 else TRACKING_TOLERANCE
+    joint = max(target, key=lambda name: abs(target[name] - measured[name]))
+    distance = abs(target[joint] - measured[joint])
+    if distance > limit:
+        raise RuntimeError(f"Sample {index}: {joint} measured {measured[joint]:.4f} rad, "
+                           f"target {target[joint]:.4f} rad, difference {distance:.4f} rad "
+                           f"(allowed {limit:g} rad).")
+    return distance
+
 
 class DemoUDPClient(AgentClient):
     def __init__(self, port):
@@ -21,19 +34,19 @@ class DemoUDPClient(AgentClient):
         self.address = ("127.0.0.1", COMMAND_PORT)
 
     def from_saved_run(self, trajectory, cancel):
-        start, targets = self._saved_targets(trajectory, cancel, 0.01)
-        previous = targets[0]
+        start, targets = self._saved_targets(trajectory, cancel, START_TOLERANCE)
         for index, (target, sample) in enumerate(zip(targets, trajectory["samples"])):
             if cancel.is_set():
                 raise RuntimeError("Hardware run cancelled.")
-            try:
-                check_joint_distance(previous, target, starting=index == 0)
-            except ValueError as exc:
-                raise ValueError(f"Sample {index}: {exc}") from exc
+            if index:
+                try:
+                    check_joint_distance(targets[index - 1], target, starting=False)
+                except ValueError as exc:
+                    raise ValueError(f"Sample {index}: {exc}") from exc
             x, y, z = [row[3] for row in sample["tool_pose"][:3]]
             if X_LIMITS[0] < x < X_LIMITS[1] and Y_LIMITS[0] < y < Y_LIMITS[1] and z < TOP_Z:
-                raise ValueError(f"Sample {index}: saved tool pose crosses the tabletop.")
-            previous = target
+                raise ValueError(f"Sample {index}: tool Z {z:.4f} m is below tabletop Z {TOP_Z:.4f} m "
+                                 f"at X {x:.4f}, Y {y:.4f} in the Baxter base frame.")
         return Program(trajectory, start, targets, {})
 
     def execute(self, program, cancel, *, on_feedback=None):
@@ -46,9 +59,9 @@ class DemoUDPClient(AgentClient):
         initial = program.start
         current = self.feedback()
         if (current["instance"] != initial["instance"]
-                or _distance(current["positions"], initial["positions"]) > 0.01):
+                or _distance(current["positions"], initial["positions"]) > START_TOLERANCE):
             raise RuntimeError("Baxter moved or restarted after preview. Preview the command again.")
-        check_joint_distance(current["positions"], program.targets[0], starting=True)
+        _tracking_distance(current["positions"], program.targets[0], 0)
         if cancel.is_set():
             raise RuntimeError("Hardware run cancelled.")
 
@@ -73,9 +86,7 @@ class DemoUDPClient(AgentClient):
                 feedback_sequence, feedback_at = sequence, started
             target = program.targets[index]
             measured = state["positions"]
-            distance = check_joint_distance(measured, target, starting=index == 0)
-            if distance > TRACKING_TOLERANCE:
-                raise RuntimeError("Baxter deviated from the reviewed joint path.")
+            distance = _tracking_distance(measured, target, index)
             if cancel.is_set():
                 raise RuntimeError("Hardware run cancelled.")
             if scheduled:
