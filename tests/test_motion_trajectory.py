@@ -67,6 +67,36 @@ def test_drop_releases_object_at_the_requested_pose(scene, robot):
     assert trajectory["final_held_object_id"] is None
 
 
+@pytest.mark.parametrize("arm", ["right", "left"])
+@pytest.mark.parametrize("command, action, object_id", [
+    ("Wave the glass around in the air.", "wave_object", "glass_1"),
+    ("Spin the wrist to mix the glass.", "mix_wrist", "glass_1"),
+])
+def test_tabletop_gesture_holds_and_returns_the_object(scene, arm, command, action, object_id):
+    model = BaxterKinematics(arm)
+    plan = plan_request(scene, command, "offline")
+    assert [step["action"] for step in plan["actions"]] == ["pick_up", action, "move_to", "release"]
+    assert {step["object_id"] for step in plan["actions"]} == {object_id}
+    trajectory = compile_trajectory(plan, scene, model, sample_hz=12)
+    samples = trajectory["samples"]
+    gesture = [sample for sample in samples if sample["action"] == action]
+    assert {sample["held_object_id"] for sample in gesture} == {object_id}
+    assert all(sample[arm]["gripper_open"] == 0 for sample in gesture)
+    assert samples[0]["object_poses"] == samples[-1]["object_poses"]
+    assert trajectory["final_held_object_id"] is None
+    if action == "wave_object":
+        positions = np.array([sample["tool_pose"] for sample in gesture])[:, :3, 3]
+        assert np.ptp(positions[:, 1]) >= 0.09
+        assert np.ptp(positions[:, 2]) >= 0.11
+    else:
+        wrist = f"{arm}_w2"
+        angles = [samples[k["sample_index"]]["locked_joints_rad"][wrist]
+                  for k in trajectory["keyframes"] if k["phase"] in {"spin", "unwind"}]
+        assert len(angles) == 4
+        assert angles[:2] == pytest.approx(angles[2:])
+        assert abs(angles[0] - angles[1]) == pytest.approx(1.05)
+
+
 def test_prop_pose_matches_scene_grasp_and_planned_placement(scene, robot):
     scene = json.loads(json.dumps(scene))
     scene["objects"][0].update(size_m=[0.081, 0.082, 0.09], size_source="calibrated_model")

@@ -9,6 +9,7 @@ import rerun as rr
 import rerun.blueprint as rrb
 from scipy.spatial.transform import Rotation
 
+from .tabletop import table_boxes
 from .voxels import object_size_m, voxel_mesh
 
 
@@ -19,8 +20,10 @@ ARM_NAMES = ("left", "right")
 ARM_PALETTE = [(91, 155, 241), (250, 156, 76), (85, 202, 168), (194, 129, 238),
                (239, 103, 123), (223, 203, 81), (131, 191, 87)]
 ACTION_LABELS = {"pick_up": "Pick", "move_to": "Move", "tilt_wrist": "Tilt",
-                 "return_upright": "Upright", "release": "Release"}
+                 "return_upright": "Upright", "release": "Release", "wave_object": "Wave", "mix_wrist": "Mix"}
 PHASE_LABELS = {"pregrasp": "Prep", "hold_tilt": "Hold"}
+JOINT_MODE_COLORS = {"IK": (94, 169, 236), "Gesture": (246, 172, 67),
+                     "Keyframe": (177, 134, 227), "Hold": (124, 135, 146)}
 OBJECT_TRAILS = "world/trails/objects"
 TOOL_TRAILS = {
     "world/trails/tool_target": ("tool_target", (241, 165, 82)),
@@ -358,6 +361,65 @@ def _sample_batch(recording, samples, link_poses, object_ids):
                  [s["locked_joints_rad"][name] for s in subset])
 
 
+def _joint_anchors(model, joint_names):
+    hardware = getattr(model, "mj_model", None)
+    if hardware is None:
+        return {}
+    anchors = {}
+    for arm, names in joint_names.items():
+        anchors[arm] = []
+        for name in names:
+            joint = hardware.joint(name)
+            body = hardware.body(int(joint.bodyid[0])).name
+            anchors[arm].append((name, body, joint.pos.copy()))
+    return anchors
+
+
+def _joint_marker_frame(sample, poses, arm, anchors, active_arm):
+    positions, colors, labels = [], [], []
+    # Offset the markers toward the viewing side so the meshes do not hide them.
+    callout = np.array([0.065, 0.045 if arm == "left" else -0.045, 0.028])
+    for (name, body, anchor), angle in zip(anchors, sample[arm]["positions_rad"]):
+        pose = poses[body]
+        positions.append(tuple(pose[:3, :3] @ anchor + pose[:3, 3] + callout))
+        if arm != active_arm or sample["action_index"] < 0:
+            mode = "Hold"
+        elif name not in sample["locked_joints_rad"]:
+            mode = "IK"
+        elif sample["action"] in ("wave_object", "mix_wrist"):
+            mode = "Gesture"
+        else:
+            mode = "Keyframe"
+        colors.append(JOINT_MODE_COLORS[mode])
+        labels.append(f"{name.rsplit('_', 1)[-1].upper()} {angle:+.2f} rad · {mode}")
+    return positions, colors, labels
+
+
+def _joint_markers(recording, samples, link_poses, anchors, active_arm, previous, *, live=False):
+    for arm, joints in anchors.items():
+        changes = []
+        for sample, poses in zip(samples, link_poses):
+            frame = _joint_marker_frame(sample, poses, arm, joints, active_arm)
+            if frame != previous.get(arm):
+                changes.append((sample["time_s"], frame))
+                previous[arm] = frame
+        if not changes:
+            continue
+        path = f"world/joints/{arm}"
+        times, frames = zip(*changes)
+        if live and len(changes) == 1:
+            positions, colors, labels = frames[0]
+            recording.set_time(TIMELINE, duration=np.timedelta64(round(times[0] * 1e9), "ns"))
+            recording.log(path, rr.Points3D.from_fields(positions=positions, colors=colors, labels=labels), strict=True)
+        else:
+            positions, colors, labels = zip(*frames)
+            columns = rr.Points3D.columns(
+                positions=np.concatenate(positions), colors=np.concatenate(colors),
+                labels=[label for frame in labels for label in frame],
+            ).partition([len(joints)] * len(changes))
+            recording.send_columns(path, indexes=_time(times), columns=columns, strict=True)
+
+
 def _open_recording(recording_path, blueprint_path, connect_url, recording_id=None):
     recording_path = Path(recording_path)
     blueprint_path = Path(blueprint_path)
@@ -380,6 +442,11 @@ def _open_recording(recording_path, blueprint_path, connect_url, recording_id=No
 
 def _static_recording(stream, trajectory, *, deltas=False):
     stream.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+    centers, sizes = table_boxes()
+    stream.log("world/table", rr.Boxes3D(
+        centers=centers, sizes=sizes, colors=[(128, 106, 82)] + [(71, 79, 86)] * 4,
+        fill_mode=rr.components.FillMode.Solid,
+    ), static=True)
     stream.log(
         "metadata/trajectory",
         rr.TextDocument(json.dumps({
@@ -391,10 +458,14 @@ def _static_recording(stream, trajectory, *, deltas=False):
         _axes(stream, f"world/tool/{name}")
     style = {"interpolation_mode": rr.components.InterpolationMode.StepAfter} if deltas else {}
     for arm in ARM_NAMES:
+        names = trajectory["joint_names"][arm]
+        stream.log(f"world/joints/{arm}", rr.Points3D.from_fields(
+            radii=0.016, show_labels=arm == trajectory["active_arm"],
+        ), static=True)
         for item in ("positions", "velocities"):
             stream.log(
                 f"telemetry/baxter/{arm}/{item}",
-                rr.SeriesLines(names=trajectory["joint_names"][arm], colors=ARM_PALETTE, **style),
+                rr.SeriesLines(names=names, colors=ARM_PALETTE, **style),
                 static=True,
             )
     if deltas:
@@ -481,9 +552,11 @@ def _write_trails(stream, samples, positions):
         _trail_columns(stream, path, tool_rows[path], color)
 
 
-def _log_samples(stream, samples, model, object_ids, commands, *, initialize):
+def _log_samples(stream, samples, model, object_ids, trajectory, *, initialize):
     _events(stream, samples)
-    _states(stream, samples, commands)
+    _states(stream, samples, trajectory.get("command_segments", []))
+    anchors = _joint_anchors(model, trajectory["joint_names"])
+    joint_frames = {}
     trail_positions = {}
     for start in range(0, len(samples), BATCH_SIZE):
         batch = samples[start:start + BATCH_SIZE]
@@ -491,6 +564,7 @@ def _log_samples(stream, samples, model, object_ids, commands, *, initialize):
         if initialize and start == 0:
             _static_robot(stream, model, set(poses[0]))
         _sample_batch(stream, batch, poses, object_ids)
+        _joint_markers(stream, batch, poses, anchors, trajectory["active_arm"], joint_frames)
         _write_trails(stream, batch, trail_positions)
 
 
@@ -508,6 +582,10 @@ class ControllerRecording:
         self._commands = []
         self._last_event = None
         self._last_states = {}
+        self._joint_frames = {}
+        self._joint_anchors = {}
+        self._active_arm = None
+        self._last_sample = None
         self._last_values = {}
         self._locked_names = set()
         self._link_configuration = None
@@ -550,8 +628,14 @@ class ControllerRecording:
             commands = [{"action_index": 0, "command": command}]
         self._objects = styles
         self._commands = commands
+        self._active_arm = trajectory["active_arm"]
+        if first:
+            self._joint_anchors = _joint_anchors(model, trajectory["joint_names"])
         self._last_event = None
         self._last_states = {}
+        if controller.get("operation") == "shuffle":
+            for object_id in styles:
+                self._trail_positions.pop((OBJECT_TRAILS, object_id), None)
 
     def _link_poses(self, sample, model):
         positions = tuple(tuple(sample[arm]["positions_rad"]) for arm in ARM_NAMES)
@@ -607,6 +691,9 @@ class ControllerRecording:
         links = [self._link_poses(sample, model) for sample in samples]
         for path, values, write in _sample_data(samples, links, self._objects):
             self._write_changed(path, times, values, write)
+        _joint_markers(self._stream, samples, links, self._joint_anchors, self._active_arm,
+                       self._joint_frames, live=self._live)
+        self._last_sample = samples[-1]
 
         locks = [s["locked_joints_rad"] for s in samples]
         for name in sorted(self._locked_names.union(*locks)):
@@ -633,7 +720,7 @@ class ControllerRecording:
         else:
             _scalars(self._stream, path, _time([time_s]), [time_s])
 
-    def note(self, time_s, message, *, idle=False):
+    def note(self, time_s, message, *, idle=False, hold_joints=False):
         """Log a status and optionally mark motion idle while keeping command/model lanes."""
         self._stream.send_columns(
             "events/controller", indexes=_time([time_s]), columns=rr.TextLog.columns(text=[message]), strict=True,
@@ -643,6 +730,10 @@ class ControllerRecording:
                 if self._last_states.get(name) != state:
                     _state_columns(self._stream, name, [(time_s, state)])
                     self._last_states[name] = state
+        if (idle or hold_joints) and self._last_sample is not None:
+            held = {**self._last_sample, "action_index": -1, "time_s": time_s}
+            _joint_markers(self._stream, [held], [self._last_link_poses], self._joint_anchors,
+                           self._active_arm, self._joint_frames, live=self._live)
 
     def flush(self, *, timeout_sec=15):
         self._stream.flush(timeout_sec=timeout_sec)
@@ -684,7 +775,7 @@ def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
         styles = _object_styles(trajectory, scene)
         for object_id, style in styles.items():
             _log_object(stream, object_id, style, static=True)
-        _log_samples(stream, samples, model, styles, trajectory.get("command_segments", []), initialize=True)
+        _log_samples(stream, samples, model, styles, trajectory, initialize=True)
         stream.flush(timeout_sec=15)
     finally:
         stream.disconnect()

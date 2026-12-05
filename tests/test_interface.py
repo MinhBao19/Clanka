@@ -5,6 +5,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from contextlib import contextmanager
+from itertools import combinations
 from pathlib import Path
 from selectors import EVENT_READ, DefaultSelector
 from signal import SIGINT
@@ -332,6 +333,59 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     if rerun.is_file():
         subprocess.run([str(rerun), "rrd", "verify", str(archived_path), str(active_path)],
                        check=True, capture_output=True, timeout=10)
+
+
+def test_shuffle_seats_props_and_keeps_rerun_in_sync(interface, tmp_path):
+    initial = interface("/api/state")
+    assert b'id="shuffle"' in interface("/", raw=True)
+    tabletop = initial["tabletop"]
+    assert tabletop["frame_id"] == "base"
+
+    extra = {"object_id": "custom", "tag": "tool", "size_m": [0.03, 0.04, 0.05],
+             "transform": transform(0.48, 0.06, 0.3), "poured_into_target_id": "glass_1"}
+    added = interface("/api/scene", {"revision": initial["revision"], "operation": "add",
+                                     "object": extra, "place_on_table": True})
+    placed = scene_object(added, "custom")["transform"]
+    assert placed[:2] == transform(0.48, 0.06, 0.025)[:2]
+    assert placed[2] == pytest.approx([0, 0, 1, 0.025])
+    assert scene_object(added, "custom")["poured_into_target_id"] == "glass_1"
+
+    previous = added
+    for _ in range(2):
+        shuffled = interface("/api/scene", {"revision": previous["revision"], "operation": "shuffle"})
+        assert shuffled["revision"] == previous["revision"] + 1
+        assert shuffled["rerun"] == initial["rerun"]
+        assert shuffled["last_event"]["message"] == "Shuffled objects on the table."
+        objects = shuffled["scene"]["objects"]
+        assert len(objects) == len(added["scene"]["objects"])
+        for obj in objects:
+            prior = scene_object(previous, obj["object_id"])
+            assert obj["tag"] == prior["tag"] and obj["size_m"] == prior["size_m"]
+            assert obj["transform"] != prior["transform"]
+            x, y, z = [row[3] for row in obj["transform"][:3]]
+            w, d, h = obj["size_m"]
+            assert z - h / 2 == pytest.approx(tabletop["height_m"])
+            assert tabletop["x_limits_m"][0] <= x - w / 2 <= x + w / 2 <= tabletop["x_limits_m"][1]
+            assert tabletop["y_limits_m"][0] <= y - d / 2 <= y + d / 2 <= tabletop["y_limits_m"][1]
+        for first, second in combinations(objects, 2):
+            assert any(abs(first["transform"][i][3] - second["transform"][i][3])
+                       >= (first["size_m"][i] + second["size_m"][i]) / 2 for i in (0, 1))
+        assert scene_object(shuffled, "custom")["poured_into_target_id"] is None
+        previous = shuffled
+
+    sample = trajectory(shuffled, tmp_path / "recordings")["samples"][0]
+    reader = download_recording(interface, shuffled["rerun"], tmp_path / "shuffled.rrd")
+    table = next(chunk.to_record_batch() for chunk in reader.stream() if chunk.entity_path == "/world/table")
+    center = table["Boxes3D:centers"][0].as_py()[0]
+    half_size = table["Boxes3D:half_sizes"][0].as_py()[0]
+    assert center[2] + half_size[2] == pytest.approx(tabletop["height_m"])
+    paths = {f"/world/objects/{obj['object_id']}": obj for obj in objects}
+    component = "Transform3D:translation"
+    rows = recorded_rows(reader, {path: {component} for path in paths})
+    for path, obj in paths.items():
+        assert sample["object_poses"][obj["object_id"]] == obj["transform"]
+        _, position = max(rows[path, component])
+        assert position[0] == pytest.approx([row[3] for row in obj["transform"][:3]])
 
 
 def test_controller_instances_get_distinct_recordings(tmp_path):

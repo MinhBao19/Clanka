@@ -59,6 +59,7 @@ function updateControls() {
   const locked = editingLocked();
   byId("run-fields").disabled = locked || !simulationRunning() || !state.models.some((model) => model.available);
   byId("pose-fields").disabled = locked;
+  byId("shuffle").disabled = locked || !state?.tabletop || !state.scene.objects.length;
   byId("add").disabled = locked;
   byId("new-recording").disabled = locked;
   const toggle = byId("simulation-toggle");
@@ -148,8 +149,9 @@ function drawEditor() {
   byId("delete").hidden = adding;
   byId("save").textContent = adding ? "Add to scene" : "Apply pose";
 
-  displayedPose = adding ? [0.45, 0, 0.05, 0, 0, 0] : poseFromTransform(object.transform);
+  displayedPose = adding ? [0.45, 0, state.tabletop ? "" : 0.05, 0, 0, 0] : poseFromTransform(object.transform);
   coordinates.forEach((key, index) => { byId(key).value = String(displayedPose[index]); });
+  byId("z").required = !state.tabletop;
   dimensions.forEach((key) => { byId(key).value = ""; });
 }
 
@@ -200,7 +202,7 @@ async function fetchState(path, message, body, preferredId) {
     if (path === "/api/recordings") byId("recording-select").value = "";
     applyState(payload, preferredId);
     const event = payload.last_event;
-    if (!simulationRunning()) {
+    if (!simulationRunning() && path !== "/api/scene") {
       showMessage(payload.running ? "Simulator stopped. Command paused." : "Simulator stopped.", "stopped");
     } else if (payload.running) {
       showMessage(event?.message || "Simulation running…", "running");
@@ -266,6 +268,11 @@ byId("objects").addEventListener("change", (event) => {
   drawEditor();
 });
 
+byId("shuffle").addEventListener("click", () => {
+  if (editingLocked() || !state.tabletop || !state.scene.objects.length) return;
+  fetchState("/api/scene", "Shuffling objects…", { revision: state.revision, operation: "shuffle" });
+});
+
 byId("add").addEventListener("click", () => {
   if (editingLocked()) return;
   adding = true;
@@ -284,7 +291,8 @@ byId("cancel").addEventListener("click", () => {
 byId("object-form").addEventListener("submit", (event) => {
   event.preventDefault();
   if (editingLocked()) return;
-  const values = coordinates.map((key) => byId(key).valueAsNumber);
+  const placeOnTable = Boolean(state.tabletop) && byId("z").value === "" && !byId("z").validity.badInput;
+  const values = coordinates.map((key) => key === "z" && placeOnTable ? 0 : byId(key).valueAsNumber);
   if (!values.every(Number.isFinite)) {
     showMessage("Enter all six pose values.", "error");
     return;
@@ -299,7 +307,7 @@ byId("object-form").addEventListener("submit", (event) => {
 
   if (!adding) {
     fetchState("/api/scene", "Applying the pose…", {
-      revision: state.revision, operation: "move", object_id: selectedId, transform,
+      revision: state.revision, operation: "move", object_id: selectedId, transform, place_on_table: placeOnTable,
     });
     return;
   }
@@ -321,7 +329,7 @@ byId("object-form").addEventListener("submit", (event) => {
     draft.size_m = size;
   }
   fetchState("/api/scene", "Adding the object…", {
-    revision: state.revision, operation: "add", object: draft,
+    revision: state.revision, operation: "add", object: draft, place_on_table: placeOnTable,
   }, object_id);
 });
 

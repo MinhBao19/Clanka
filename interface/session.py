@@ -13,6 +13,7 @@ from time import monotonic
 
 from motion.kinematics import BaxterKinematics, MotionIKError
 from motion.rerun_export import ControllerRecording
+from motion.tabletop import TOP_Z, X_LIMITS, Y_LIMITS, place_on_table, shuffled_poses
 from motion.trajectory import compile_trajectory
 from motion.voxels import object_size_m
 from reasoning.__main__ import MODES, plan_request
@@ -213,6 +214,7 @@ class ControllerSession:
             "simulation_running": self._simulator is not None,
             "simulation_pid": self._simulator.pid if self._simulator is not None else None,
             "scene": scene,
+            "tabletop": {"frame_id": "base", "height_m": TOP_Z, "x_limits_m": X_LIMITS, "y_limits_m": Y_LIMITS},
             "models": _models(),
             "rerun": {
                 "live": self.connect_url is not None,
@@ -260,7 +262,7 @@ class ControllerSession:
             "simulation_pid": self._simulator.pid if self._simulator is not None else None,
         }
         try:
-            self._recording.note(self._last_time_s, message)
+            self._recording.note(self._last_time_s, message, hold_joints=self._simulator is None)
             self._recording.flush(timeout_sec=0)
         except (OSError, RuntimeError):
             LOG.exception("Could not log the simulator status")
@@ -362,7 +364,17 @@ class ControllerSession:
         operation = payload.get("operation")
         scene = self.state["scene"]
         objects = [obj.copy() for obj in scene["objects"]]
-        if operation == "add":
+        object_id = None
+        on_table = payload.get("place_on_table", False)
+        if type(on_table) is not bool or (on_table and operation not in ("add", "move")):
+            raise ValueError("Use place_on_table with an add or move operation.")
+        if operation == "shuffle":
+            poses = shuffled_poses(scene)
+            for obj in objects:
+                obj["transform"] = poses[obj["object_id"]]
+                obj.update(dict.fromkeys(RELATION_FIELDS.values()))
+            message = "Shuffled objects on the table."
+        elif operation == "add":
             item = payload.get("object")
             if not isinstance(item, dict):
                 raise ValueError("An add operation needs an object with an ID, tag, and transform.")
@@ -389,8 +401,11 @@ class ControllerSession:
                     if other[field] == object_id:
                         other[field] = None
         else:
-            raise ValueError("Choose add, move, or delete.")
+            raise ValueError("Choose add, move, delete, or shuffle.")
         updated = _normalize_scene({**scene, "objects": objects})
+        if on_table:
+            obj = next(obj for obj in updated["objects"] if obj["object_id"] == object_id)
+            obj["transform"] = place_on_table(updated, obj)
         return self._publish(updated, {
             "kind": "edit", "status": "success", "message": message,
             "operation": operation, "object_id": object_id,

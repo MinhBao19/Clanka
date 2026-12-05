@@ -60,6 +60,7 @@
         </div>
         <div class="scene-actions">
           <button class="quiet" id="refresh" type="button">Refresh</button>
+          <button id="shuffle" type="button" title="Randomize object positions on the table" disabled>Shuffle</button>
           <button id="add" type="button" disabled><span aria-hidden="true">+</span> Add object</button>
         </div>
       </div>
@@ -81,7 +82,8 @@
               <div class="input-grid triplet">
                 <label>X <input id="x" name="x" type="number" step="any" required></label>
                 <label>Y <input id="y" name="y" type="number" step="any" required></label>
-                <label>Z <input id="z" name="z" type="number" step="any" required></label>
+                <label>Z <input id="z" name="z" type="number" step="any" placeholder="Table"
+                  title="Leave blank to place on the table"></label>
               </div>
             </div>
             <div class="coordinates" role="group" aria-labelledby="rotation-label">

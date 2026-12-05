@@ -146,6 +146,41 @@ def test_live_rerun_keeps_delta_timestamps_with_rows_and_columns(tmp_path):
     }
 
 
+def test_rerun_draws_joint_control_and_angles_on_baxter(tmp_path):
+    import json
+
+    from motion.kinematics import BaxterKinematics
+    from motion.trajectory import compile_trajectory
+    from reasoning.__main__ import HERE, plan_request
+
+    scene = json.loads((HERE / "demo_scene.json").read_text())
+    model = BaxterKinematics("right")
+    plan = plan_request(scene, "Mix the contents of the glass.", "offline")
+    motion = compile_trajectory(plan, scene, model, sample_hz=8)
+    path = tmp_path / "mix.rrd"
+    export_rerun(motion, scene, model, path, tmp_path / "mix.rbl")
+
+    labels = {}
+    colors = {}
+    for chunk in RrdReader(path).stream():
+        if chunk.entity_path.startswith("/world/joints/"):
+            batch = chunk.to_record_batch()
+            if "Points3D:labels" in batch.schema.names:
+                times = batch["sim_time"].cast("int64").to_pylist()
+                labels.setdefault(chunk.entity_path, {}).update(zip(times, batch["Points3D:labels"].to_pylist()))
+                colors.setdefault(chunk.entity_path, {}).update(zip(times, batch["Points3D:colors"].to_pylist()))
+                assert len(batch["Points3D:positions"][0].as_py()) == 7
+    assert len(labels["/world/joints/left"]) == 1
+    assert all(label.endswith("· Hold") for label in labels["/world/joints/left"][0])
+    spin = next(sample for sample in motion["samples"] if sample["phase"] == "spin")
+    time_ns = round(spin["time_s"] * 1e9)
+    right = labels["/world/joints/right"][time_ns]
+    assert right[-1] == f"W2 {spin['right']['positions_rad'][-1]:+.2f} rad · Gesture"
+    assert all(label.endswith("· IK") for label in right[:-1])
+    right_colors = colors["/world/joints/right"][time_ns]
+    assert len(set(right_colors[:-1])) == 1 and right_colors[-1] != right_colors[0]
+
+
 def test_state_lanes_change_at_command_action_and_phase_boundaries():
     logged = {}
 

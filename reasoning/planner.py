@@ -10,9 +10,12 @@ INTENTS = {
     "inside": "Put or drop one or more named objects inside a common target.",
     "poured_into": "Pour liquid from one or more named sources into a common target.",
     "poured_onto": "Pour liquid from one or more named sources onto a common target.",
-    "unsupported": "The command does not ask to place an object or pour liquid.",
+    "wave": "Lift and wave each named object in the air, then return it to its starting pose.",
+    "mix": "Pick up each named object and oscillate the wrist to mix its contents, then return it.",
+    "unsupported": "The command requests an action outside the other options.",
 }
 POUR_RELATIONS = {"poured_into", "poured_onto"}
+GESTURES = {"wave": "wave_object", "mix": "mix_wrist"}
 RELATION_FIELDS = {
     "on": "on_target_id",
     "inside": "inside_target_id",
@@ -206,34 +209,40 @@ def _ground_goal(scene: dict, command: str, choose: Choose) -> dict:
         choose,
         {**context, "stage": "ground_intent"},
         "What action does the command request? Distinguish moving a solid object from pouring "
-        "liquid. For pouring, distinguish into from onto. "
+        "liquid. For pouring, distinguish into from onto. Waving and mixing work on the "
+        "named objects directly and require no separate destination. "
         "Classify the request by the command, regardless of the objects' type tags.",
         INTENTS,
     )
     if relation == "unsupported":
-        return _result("unsupported", "Supported tasks are placing on, placing inside, and pouring.")
+        return _result("unsupported", "Supported tasks include placing, pouring, waving, and mixing.")
 
     context["relation"] = relation
-    target_id = _select_object(
-        choose, context, "ground_target",
-        "Which object is the destination named in the command? Use all offered objects. "
-        "Choose clarify if the command does not identify a unique destination.", set(),
-    )
-    if target_id is None:
-        return _result("clarification_required", "Specify a unique destination in the scene.")
-    context["target_id"] = target_id
+    goal = {"relation": relation}
+    target_id = None
+    if relation not in GESTURES:
+        target_id = _select_object(
+            choose, context, "ground_target",
+            "Which object is the destination named in the command? Use all offered objects. "
+            "Choose clarify if the command does not identify a unique destination.", set(),
+        )
+        if target_id is None:
+            return _result("clarification_required", "Specify a unique destination in the scene.")
+        context["target_id"] = goal["target_id"] = target_id
 
     candidates = [obj["object_id"] for obj in scene["objects"] if obj["object_id"] != target_id]
+    if relation in GESTURES and not candidates:
+        return _result("clarification_required", "There are no objects in the scene.")
     counts = {f"count_{count}": count for count in range(1, len(candidates) + 1)}
     selection = _ask(
         choose,
         {**context, "stage": "ground_source_count"},
-        "How does the command specify its source objects? Choose all for everything other "
-        "than the destination. Choose group for a filtered or exception-based group such as "
+        "How does the command specify its source objects? Choose all for everything, excluding "
+        "the destination when there is one. Choose group for a filtered or exception-based group such as "
         "all cups or everything except the bottle. For a named list, count distinct source "
         "objects. Do not count the destination or split a single object's name.",
         {
-            "all": "Every object in the scene other than the destination, without further filtering.",
+            "all": "Every offered object, without further filtering.",
             "group": "A group described by a filter or named exclusions.",
             **{key: f"Exactly {count} distinct named source objects." for key, count in counts.items()},
             "clarify": "The source description is unclear or the named count exceeds the scene.",
@@ -242,14 +251,14 @@ def _ground_goal(scene: dict, command: str, choose: Choose) -> dict:
     if selection == "clarify":
         return _result("clarification_required", "Specify the sources as distinct objects in the scene.")
     if selection == "all":
-        return {"goal": {"relation": relation, "target_id": target_id, "object_ids": candidates}}
+        return {"goal": {**goal, "object_ids": candidates}}
     if selection == "group":
         sources = _select_group(choose, context, candidates)
         if sources is None:
             return _result("clarification_required", "Specify an unambiguous source group or exclusion.")
         if not sources:
             return _result("clarification_required", "No objects in the scene match the source group.")
-        return {"goal": {"relation": relation, "target_id": target_id, "object_ids": sources}}
+        return {"goal": {**goal, "object_ids": sources}}
 
     context["source_count"] = count = counts[selection]
     sources = []
@@ -267,7 +276,7 @@ def _ground_goal(scene: dict, command: str, choose: Choose) -> dict:
             return _result("clarification_required", "Specify distinct, uniquely named sources in the scene.")
         sources.append(source_id)
     sources_field = {"object_id": sources[0]} if count == 1 else {"object_ids": sources}
-    return {"goal": {"relation": relation, "target_id": target_id, **sources_field}}
+    return {"goal": {**goal, **sources_field}}
 
 
 def _offset_transform(target: dict, offset_name: str) -> list[list[float]]:
@@ -280,6 +289,25 @@ def _offset_transform(target: dict, offset_name: str) -> list[list[float]]:
 
 def _goal_object_ids(goal: dict) -> list[str]:
     return goal["object_ids"] if "object_ids" in goal else [goal["object_id"]]
+
+
+def _gesture_plan(scene: dict, goal: dict, max_steps: int | None) -> dict:
+    source_ids = _goal_object_ids(goal)
+    if max_steps is not None and max_steps < 4 * len(source_ids):
+        return _result("no_plan", f"The goal was not reached within {max_steps} steps.", goal)
+    objects = {obj["object_id"]: obj for obj in scene["objects"]}
+    gesture = GESTURES[goal["relation"]]
+    steps = []
+    for object_id in source_ids:
+        origin = objects[object_id]["transform"]
+        steps.extend([
+            {"action": "pick_up", "object_id": object_id},
+            {"action": gesture, "object_id": object_id},
+            {"action": "move_to", "purpose": "return", "object_id": object_id, "target_transform": origin},
+            {"action": "release", "purpose": "return", "object_id": object_id},
+        ])
+    scene["held_object_id"] = None
+    return _result("success", "The goal is satisfied in the simulated scene.", goal, steps, scene)
 
 
 def _goal_met(goal: dict, objects: dict, held: str | None) -> bool:
@@ -355,6 +383,8 @@ def plan(scene: dict, command: str, choose: Choose, *, max_steps: int | None = N
     if "status" in grounded:
         return grounded
     goal = grounded["goal"]
+    if goal["relation"] in GESTURES:
+        return _gesture_plan(scene, goal, max_steps)
     if max_steps is None:
         steps_per_source = 6 if goal["relation"] in POUR_RELATIONS else 3
         max_steps = steps_per_source * len(_goal_object_ids(goal))

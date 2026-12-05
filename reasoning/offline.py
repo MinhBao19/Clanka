@@ -21,6 +21,14 @@ COMMANDS = (
         re.IGNORECASE,
     )),
 )
+GESTURE_COMMANDS = (
+    ("wave", re.compile(r"wave\s+(.+?)(?:\s+around)?(?:\s+in\s+the\s+air)?", re.IGNORECASE)),
+    ("mix", re.compile(
+        r"(?:(?:spin|rotate|turn)\s+(?:the\s+)?wrist\s+to\s+)?(?:mix|stir|swirl|shake)\s+(?:up\s+)?"
+        r"(?:the\s+contents\s+(?:of|in)\s+|(?:what's|what\s+is)\s+in\s+)?(.+)",
+        re.IGNORECASE,
+    )),
+)
 TRASH_NAMES = {("trash",), ("rubbish",), ("garbage",), ("waste",)}
 BIN_NAMES = {
     ("bin",), ("trash", "bin"), ("trash", "can"), ("garbage", "bin"),
@@ -72,6 +80,10 @@ def _parse_command(command: str) -> tuple[str, str, tuple[str, ...]] | None:
                 if exclusions:
                     source += " except " + exclusions[0]
             return relation, source, _noun_phrase(target)
+    command = command.rstrip(".!?")
+    for relation, pattern in GESTURE_COMMANDS:
+        if match := pattern.fullmatch(command):
+            return relation, match[1], ()
     return None
 
 

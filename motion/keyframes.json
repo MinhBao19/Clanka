@@ -19,6 +19,19 @@
     "return_upright": [
       {"phase": "upright", "reference": "destination", "duration_s": 0.7, "joints_rad": {"w2": {"delta_rad": 1.99}}}
     ],
+    "wave_object": [
+      {"phase": "raise", "reference": "current", "offset_m": [0.015, 0, 0.13], "duration_s": 0.65},
+      {"phase": "wave_out", "reference": "current", "offset_m": [0, 0.05, 0], "duration_s": 0.35},
+      {"phase": "wave_across", "reference": "current", "offset_m": [0, -0.10, 0.015], "duration_s": 0.55},
+      {"phase": "wave_center", "reference": "current", "offset_m": [0, 0.05, -0.015], "duration_s": 0.35}
+    ],
+    "mix_wrist": [
+      {"phase": "raise", "reference": "current", "offset_m": [0.025, 0, 0.08], "duration_s": 0.45},
+      {"phase": "spin", "reference": "wrist", "sweep_rad": 1.05, "duration_s": 0.35},
+      {"phase": "unwind", "reference": "wrist", "sweep_rad": 0, "duration_s": 0.35},
+      {"phase": "spin", "reference": "wrist", "sweep_rad": 1.05, "duration_s": 0.35},
+      {"phase": "unwind", "reference": "wrist", "sweep_rad": 0, "duration_s": 0.35}
+    ],
     "release": [
       {"phase": "open", "reference": "current", "duration_s": 0.35, "gripper_open": 1, "joints_rad": {"w2": "hold"}, "attachment": "release"},
       {"phase": "retreat", "reference": "current", "offset_m": [0, 0, 0.065], "duration_s": 0.55}

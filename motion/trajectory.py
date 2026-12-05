@@ -12,7 +12,7 @@ from .voxels import object_size_m
 
 
 KEYFRAMES = Path(__file__).with_name("keyframes.json")
-ACTIONS = {"pick_up", "move_to", "tilt_wrist", "return_upright", "release"}
+ACTIONS = {"pick_up", "move_to", "tilt_wrist", "return_upright", "release", "wave_object", "mix_wrist"}
 
 
 def _transform(value, label):
@@ -138,6 +138,21 @@ def _joint_locks(keyframe, joint_names, previous, arm):
     return locks
 
 
+def _wrist_sweep(keyframe, model, current, start):
+    """Set the wrist angle and derive its reachable tool target with FK."""
+    name = f"{model.arm}_w2"
+    index = model.joint_names.index(name)
+    low, high = model.limits[index]
+    offset = keyframe["sweep_rad"]
+    if type(offset) not in (int, float) or not 0 <= offset <= (high - low) / 2:
+        raise ValueError("sweep_rad must fit within half of the wrist's joint range")
+    direction = 1 if start <= (low + high) / 2 else -1
+    position = float(start + direction * offset)
+    endpoint = current.copy()
+    endpoint[index] = position
+    return model.forward(endpoint), {name: position}
+
+
 def _segments(previous, end, start_tool, target, opening, end_opening, ticks, rate):
     delta = end - previous
     rotations = Slerp([0, 1], Rotation.from_matrix([start_tool[:3, :3], target[:3, :3]]))
@@ -241,11 +256,17 @@ def compile_trajectory(
         keyframes = profile["actions"].get(kind)
         if not keyframes:
             raise ValueError(f"action {index}: no keyframes for {kind}")
+        wrist_start = None
         for keyframe in keyframes:
             phase = keyframe["phase"]
             start_tool = model.forward(current)
-            target_pose = _keyframe_target(keyframe, start_tool, source, destination, grasp)
-            locks = _joint_locks(keyframe, joint_names[arm], current, arm)
+            if keyframe["reference"] == "wrist":
+                if wrist_start is None:
+                    wrist_start = current[joint_names[arm].index(f"{arm}_w2")]
+                target_pose, locks = _wrist_sweep(keyframe, model, current, wrist_start)
+            else:
+                target_pose = _keyframe_target(keyframe, start_tool, source, destination, grasp)
+                locks = _joint_locks(keyframe, joint_names[arm], current, arm)
             duration = float(keyframe["duration_s"])
             end_grip = float(keyframe.get("gripper_open", grip))
             if not math.isfinite(duration) or duration <= 0 or not 0 <= end_grip <= 1:

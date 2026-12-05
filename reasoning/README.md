@@ -63,8 +63,8 @@ The destination provides a reference pose, with optional geometric offsets
 measured in its local frame. For example, `placement_offset_m` puts the demo
 glass's origin above the coaster surface.
 
-The selected backend resolves the action, destination, and source objects. Commands can name
-sources, select every object other than the destination, describe a group
+The selected backend resolves the action, source objects, and any destination. Commands can name
+sources, select every eligible object, describe a group
 such as all cans, or name items to exclude. Named sources execute in the
 command's order. Groups execute in scene order. The planner returns a
 sequence only after checking the goal and confirming the gripper is empty.
@@ -75,6 +75,9 @@ sequence only after checking the goal and confirming the gripper is empty.
   return it upright, and put it back at its original pose. The result
   distinguishes pouring into an object from pouring onto it. A command can
   name several sources in one pour plan.
+- **Wave and mix.** `Wave the bottle around` raises and sweeps the held
+  object. `Mix the contents of the glass` rotates the wrist back and forth.
+  Each gesture returns the object to its original pose.
 
 Movement instructions include object IDs and a 4×4 target transform where
 applicable. Any destination can specify `pour_offset_m`, `drop_offset_m`,

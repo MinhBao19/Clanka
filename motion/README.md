@@ -34,13 +34,16 @@ action phases, and the joints controlled by the keyframe.
 
 ## Keyframes and IK
 
-[keyframes.json](keyframes.json) contains editable, authored simulation clips for
-pick, move, tilt, return upright and release. Pass `--keyframes FILE` to use
+[keyframes.json](keyframes.json) contains editable simulation clips for
+pick, move, tilt, return upright, wave, mix, and release. Pass `--keyframes FILE` to use
 your own clips. A clip specifies:
 
 - A pose reference of `object`, `destination`, or `current`. Object and
   destination offsets are in their local frames. A current-pose offset is in
   the Baxter base frame.
+- A `wrist` reference uses `sweep_rad` from the wrist angle at the start of
+  the sweep. A zero sweep returns to that angle. The tool target follows
+  the wrist's forward kinematics.
 - A minimum segment duration and optional normalized gripper opening.
 - A sparse `joints_rad` map using Baxter joint names or suffixes such as
   `w2`. Entries can be absolute radians, `"hold"`, or an object with
@@ -65,7 +68,10 @@ different viewer.
 
 The 3D view shows the last five seconds of object, tool target, and achieved
 tool position trails relative to the playback cursor. The recording contains
-the full paths.
+the full paths. Joint markers follow each arm. The active arm shows joint
+angles in radians and the source of each angle. Blue marks IK, amber marks a
+gesture-controlled wrist, purple marks other joint keyframes, and gray marks
+a held pose. The inactive arm's markers carry angles in their labels too.
 
 The **Timeline** shows the input command, numbered steps such as `1 Pick`, and
 short phase labels on `sim_time`. The **Action log** includes the object IDs.
@@ -89,6 +95,29 @@ X/Y/Z mesh bounds. When the input scene supplies `size_m`, the viewer scales
 the voxel shape to those extents while keeping its pose origin fixed.
 The simulated grasp captures the actual tool-to-object transform at attachment.
 On release, the replay publishes the placement pose from the action plan.
+
+### Archetype inventory
+
+Clanka uses the Rerun 0.45 SDK. The table lists its 54 built-in archetypes
+and the simulator data that could use them. Rows for sensors, maps, and file
+imports apply when the corresponding input is available. [Rerun archetype reference](https://rerun.com/docs/reference/types/archetypes)
+
+| Simulator data | Rerun archetypes |
+| --- | --- |
+| Robot geometry, table, collision shapes, joint markers, tool paths | `Arrows3D`, `Asset3D`, `Boxes3D`, `Capsules3D`, `Cylinders3D`, `Ellipsoids3D`, `InstancePoses3D`, `LineStrips3D`, `Mesh3D`, `Points3D` |
+| 3D environment, occupancy, depth reconstructions, distance fields | `GaussianSplats3D`, `GridMap`, `Volume3D`, `VoxelGridMap` |
+| Robot, object and camera frames | `CoordinateFrame`, `Pinhole`, `Transform3D`, `TransformAxes3D`, `ViewCoordinates` |
+| Joint angles and speeds, errors, rates, action or solver state | `BarChart`, `Measurements`, `Scalars`, `SeriesLines`, `SeriesPoints`, `StateChange`, `StateConfiguration` |
+| Camera images, depth, masks, Jacobians and other arrays | `DepthImage`, `EncodedDepthImage`, `EncodedImage`, `Image`, `SegmentationImage`, `Tensor` |
+| Detection overlays, image tracks and feature points | `Arrows2D`, `Boxes2D`, `Ellipses2D`, `LineStrips2D`, `Points2D` |
+| Kinematic trees, contact graphs, action dependencies | `GraphEdges`, `GraphNodes` |
+| Command context, messages and recording metadata | `AnnotationContext`, `Clear`, `RecordingInfo`, `TextDocument`, `TextLog` |
+| Camera video, synchronized frames and audio | `AssetAudio`, `AssetVideo`, `VideoFrameReference`, `VideoStream` |
+| GPS coordinates and outdoor tracks | `GeoLineStrings`, `GeoPoints` |
+| Captured ROS and MCAP data | `McapChannel`, `McapMessage`, `McapSchema`, `McapStatistics` |
+
+The exporter uses `AnyValues` for object dimensions and their source.
+Custom typed sets of fields can also use `DynamicArchetype`. [Rerun guide to custom archetypes](https://rerun.io/docs/logging-and-ingestion/data-model/archetypes)
 
 This is kinematic simulation. The built-in clips are representative keyframes,
 and attached props are replayed using the tool pose. Calibration, collision
