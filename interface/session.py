@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import shutil
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,7 +56,7 @@ def _models():
 
 
 class ControllerSession:
-    """Manage a session's scene, robot pose, and Rerun recording."""
+    """Manage the scene, robot pose, and one active Rerun recording."""
 
     def __init__(self, scene, *, arm: str, output_dir: Path, connect_url: str | None):
         self.output_dir = output_dir
@@ -73,7 +74,8 @@ class ControllerSession:
         self._wake = Event()
         self._worker = Thread(target=self._stream, name="clanka-simulation", daemon=True)
         scene = _normalize_scene(scene)
-        self._recording = ControllerRecording(output_dir / RECORDING_NAME, output_dir / BLUEPRINT_NAME, connect_url)
+        self._recording_id = 1
+        self._recording = self._open_recording(self._recording_id)
         try:
             self._publish(scene, {"kind": "scene", "status": "success", "message": "Scene ready."})
             self._worker.start()
@@ -89,12 +91,27 @@ class ControllerSession:
             with self.recording_access:
                 self._recording.close()
 
+    def _recording_dir(self, recording_id):
+        return self.output_dir / "recordings" / str(recording_id)
+
+    def _open_recording(self, recording_id):
+        directory = self._recording_dir(recording_id)
+        return ControllerRecording(directory / RECORDING_NAME, directory / BLUEPRINT_NAME, self.connect_url)
+
+    def recording_file(self, name, recording_id=None):
+        recording_id = self._recording_id if recording_id is None else recording_id
+        if not 1 <= recording_id <= self._recording_id:
+            raise FileNotFoundError("Recording not found.")
+        return self._recording_dir(recording_id) / name
+
     @contextmanager
-    def recording_snapshot(self):
+    def recording_snapshot(self, recording_id=None):
         with ExitStack() as files:
             with self.recording_access:
-                self._recording.flush()
-                source = files.enter_context((self.output_dir / RECORDING_NAME).open("rb"))
+                path = self.recording_file(RECORDING_NAME, recording_id)
+                if recording_id is None or recording_id == self._recording_id:
+                    self._recording.flush()
+                source = files.enter_context(path.open("rb"))
                 size = os.fstat(source.fileno()).st_size
             yield source, size
 
@@ -116,6 +133,16 @@ class ControllerSession:
     def _timeline_time(self, now):
         return max(now - self._clock_origin, self._last_time_s + 1e-6)
 
+    def _record_snapshot(self, recording, trajectory, scene, event, revision, time_s):
+        recording.begin(
+            trajectory, scene, self._telemetry_model,
+            controller={**event, "revision": revision}, time_s=time_s,
+        )
+        sample = {**trajectory["samples"][0], "time_s": time_s}
+        recording.write_samples([sample], self._telemetry_model)
+        recording.flush()
+        return sample[self.model.arm]
+
     def _publish(self, scene, event):
         trajectory = self._compile([], scene)
         revision = self.state["revision"] + 1
@@ -123,17 +150,49 @@ class ControllerSession:
             with self.recording_access:
                 time_s = self._timeline_time(monotonic()) if revision else 0.0
                 self._last_time_s = time_s
-                self._recording.begin(
-                    trajectory, scene, self._telemetry_model,
-                    controller={**event, "revision": revision}, time_s=time_s,
-                )
-                sample = {**trajectory["samples"][0], "time_s": time_s}
-                self._recording.write_samples([sample], self._telemetry_model)
-                self._recording.flush()
-        self._arm_state = sample[self.model.arm]
+                self._arm_state = self._record_snapshot(self._recording, trajectory, scene, event, revision, time_s)
         return self._set_state(revision, scene, event)
 
+    def new_recording(self, _payload):
+        scene = self.state["scene"]
+        trajectory = self._compile([], scene)
+        revision = self.state["revision"] + 1
+        recording_id = self._recording_id + 1
+        event = {"kind": "recording", "status": "success", "message": f"Recording {recording_id} started."}
+        with self.recording_access:
+            directory = self._recording_dir(recording_id)
+            directory.mkdir()
+            recording = None
+            try:
+                with self._stage_trajectory(trajectory, revision):
+                    recording = self._open_recording(recording_id)
+                    self._record_snapshot(recording, trajectory, scene, event, revision, time_s=0.)
+            except BaseException:
+                try:
+                    if recording is not None:
+                        recording.close()
+                finally:
+                    shutil.rmtree(directory)
+                raise
+
+            try:
+                self._recording.close()
+            except (OSError, RuntimeError):
+                LOG.exception("Could not finalize recording %s", self._recording_id)
+            self._recording = recording
+            self._recording_id = recording_id
+            self._clock_origin = monotonic()
+            self._last_time_s = 0.
+            state = self._set_state(revision, scene, event)
+        self._wake.set()
+        return state
+
     def _set_state(self, revision, scene, event, *, running=False):
+        recordings = [
+            {"id": number, "recording": f"/recordings/{number}/{RECORDING_NAME}",
+             "blueprint": f"/recordings/{number}/{BLUEPRINT_NAME}"}
+            for number in range(1, self._recording_id + 1)
+        ]
         self.state = {
             "revision": revision,
             "running": running,
@@ -141,8 +200,10 @@ class ControllerSession:
             "models": _models(),
             "rerun": {
                 "live": self.connect_url is not None,
-                "recording": f"/recordings/{RECORDING_NAME}",
-                "blueprint": f"/recordings/{BLUEPRINT_NAME}",
+                "recording_id": self._recording_id,
+                "recording": recordings[-1]["recording"],
+                "blueprint": recordings[-1]["blueprint"],
+                "recordings": recordings,
             },
             "last_event": {key: event[key] for key in ("kind", "status", "message")},
         }

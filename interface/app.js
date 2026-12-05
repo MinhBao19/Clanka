@@ -55,6 +55,7 @@ function updateControls() {
   byId("run-fields").disabled = locked || !state.models.some((model) => model.available);
   byId("pose-fields").disabled = locked;
   byId("add").disabled = locked;
+  byId("new-recording").disabled = locked;
   byId("refresh").disabled = busy;
   byId("objects").disabled = busy || !state?.scene.objects.length;
 }
@@ -75,11 +76,30 @@ function drawModels() {
 }
 
 function drawViewer() {
-  byId("viewer-dot").dataset.live = String(state.rerun.live);
-  byId("viewer-label").textContent = state.rerun.live ? "Rerun streaming" : "Recordings only";
+  const {live, recording_id, recordings = []} = state.rerun;
+  byId("viewer-dot").dataset.live = String(live);
+  byId("viewer-label").textContent = live ? "Rerun streaming" : "Recordings only";
+
+  const select = byId("recording-select");
+  const activeLabel = Number.isInteger(recording_id) ? `Active #${recording_id}` : "Active recording";
+  const older = recordings.filter((entry) => entry.id !== recording_id).sort((a, b) => b.id - a.id);
+  const options = [new Option(activeLabel, ""), ...older.map(({id}) => new Option(`Recording #${id}`, String(id)))];
+  if (options.length !== select.options.length || options.some((option, i) =>
+      option.value !== select.options[i].value || option.text !== select.options[i].text)) {
+    const previous = select.value;
+    select.replaceChildren(...options);
+    select.value = options.some((option) => option.value === previous) ? previous : "";
+  }
+  select.disabled = older.length === 0;
+  drawRecordingLinks();
+}
+
+function drawRecordingLinks() {
+  const selected = byId("recording-select").value;
+  const entry = state.rerun.recordings?.find(({id}) => String(id) === selected) ?? state.rerun;
   for (const kind of ["recording", "blueprint"]) {
     const link = byId(kind);
-    const url = state.rerun[kind];
+    const url = entry[kind];
     link.hidden = typeof url !== "string" || !url.startsWith("/") || url.startsWith("//");
     if (link.hidden) link.removeAttribute("href");
     else link.href = url;
@@ -162,6 +182,7 @@ async function fetchState(path, message, body, preferredId) {
       if (payload.state) applyState(payload.state);
       throw new Error(payload.error || `Request failed (HTTP ${response.status}).`);
     }
+    if (path === "/api/recordings") byId("recording-select").value = "";
     applyState(payload, preferredId);
     const event = payload.last_event;
     if (payload.running) {
@@ -186,6 +207,12 @@ async function fetchState(path, message, body, preferredId) {
 }
 
 byId("refresh").addEventListener("click", () => fetchState("/api/state", "Refreshing the scene…"));
+byId("recording-select").addEventListener("change", drawRecordingLinks);
+
+byId("new-recording").addEventListener("click", () => {
+  if (editingLocked()) return;
+  fetchState("/api/recordings", "Starting a new recording…", { revision: state.revision });
+});
 
 byId("run-form").addEventListener("submit", (event) => {
   event.preventDefault();

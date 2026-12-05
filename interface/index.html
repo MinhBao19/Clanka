@@ -18,11 +18,14 @@
           <h1>Simulation controls</h1>
         </div>
       </div>
+      <button id="new-recording" type="button" disabled>New recording</button>
       <div class="viewer">
         <span class="viewer-state"><span id="viewer-dot" aria-hidden="true"></span><span id="viewer-label">Checking Rerun</span></span>
+        <label class="sr-only" for="recording-select">Recording to download</label>
+        <select id="recording-select" disabled><option value="">Active recording</option></select>
         <div class="viewer-links">
-          <a id="recording" hidden>Recording</a>
-          <a id="blueprint" hidden>Blueprint</a>
+          <a id="recording" aria-label="Download Rerun recording" download hidden>RRD</a>
+          <a id="blueprint" aria-label="Download Rerun blueprint" download hidden>Blueprint</a>
         </div>
       </div>
     </div>

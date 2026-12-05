@@ -76,8 +76,8 @@ def trajectory(state, recordings):
     return json.loads(path.read_text())
 
 
-def download_recording(request, state, path):
-    data = request(state["rerun"]["recording"], raw=True)
+def download_recording(request, recording, path):
+    data = request(recording["recording"], raw=True)
     assert data.startswith(b"RRF2")
     path.write_bytes(data)
     reader = RrdReader(path)
@@ -121,7 +121,12 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     assert set(models) == {"offline", "jev", "openai"}
     assert models["offline"] is True
     assert initial["rerun"]["live"] is False
-    initial_reader = download_recording(interface, initial, tmp_path / "initial.rrd")
+    assert initial["rerun"]["recording_id"] == 1
+    initial_recording = initial["rerun"]["recordings"][0]
+    assert initial_recording == {
+        "id": 1, "recording": initial["rerun"]["recording"], "blueprint": initial["rerun"]["blueprint"],
+    }
+    initial_reader = download_recording(interface, initial_recording, tmp_path / "initial.rrd")
     initial_id = initial_reader.recordings()[0].recording_id
     clock = ("/telemetry/sim/clock", "Scalars:scalars")
     clock_columns = {clock[0]: {clock[1]}}
@@ -130,7 +135,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     deadline = monotonic() + 4
     while len(idle_clock) == len(first_clock) and monotonic() < deadline:
         sleep(0.5)
-        idle_reader = download_recording(interface, initial, tmp_path / "idle.rrd")
+        idle_reader = download_recording(interface, initial_recording, tmp_path / "idle.rrd")
         idle_clock = recorded_rows(idle_reader, clock_columns)[clock]
     assert len(idle_clock) > len(first_clock)
     assert interface("/api/state") == initial
@@ -158,12 +163,16 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
         "revision": moved["revision"], "command": command, "mode": "offline",
     })
     assert started["scene"] == moved["scene"]
-    with pytest.raises(HTTPError) as running:
-        interface("/api/scene", {
-            "revision": started["revision"], "operation": "delete", "object_id": "coaster_1",
-        })
-    with running.value as response:
-        assert response.code == 409 and json.load(response)["state"]["running"]
+    for path, payload in (
+        ("/api/scene", {"operation": "delete", "object_id": "coaster_1"}),
+        ("/api/recordings", {}),
+    ):
+        with pytest.raises(HTTPError) as running:
+            interface(path, {"revision": started["revision"], **payload})
+        with running.value as response:
+            assert response.code == 409
+            busy_state = json.load(response)["state"]
+            assert busy_state["running"] and busy_state["rerun"] == initial["rerun"]
     motion = trajectory(started, tmp_path / "recordings")
     arm = motion["active_arm"]
     positions = f"/telemetry/baxter/{arm}/positions"
@@ -171,7 +180,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     deadline = monotonic() + 3
     while len(early_positions) < 2 and monotonic() < deadline:
         sleep(0.2)
-        live_reader = download_recording(interface, started, tmp_path / "playing.rrd")
+        live_reader = download_recording(interface, initial_recording, tmp_path / "playing.rrd")
         early_positions = recorded_rows(live_reader, {positions: {"Scalars:scalars"}})[positions, "Scalars:scalars"]
     assert 1 < len(early_positions) < len(motion["samples"])
     assert interface("/api/state")["running"]
@@ -199,7 +208,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     assert "coaster_1" not in snapshot["samples"][0]["object_poses"]
 
     recording, blueprint = tmp_path / "controller.rrd", tmp_path / "controller.rbl"
-    reader = download_recording(interface, deleted, recording)
+    reader = download_recording(interface, initial_recording, recording)
     assert reader.recordings()[0].recording_id == initial_id
     data = interface(deleted["rerun"]["blueprint"], raw=True)
     assert data.startswith(b"RRF2")
@@ -276,16 +285,61 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     for entity in trail_entities:
         assert rows[entity, "LineStrips3D:strips"]
 
+    restarted = interface("/api/recordings", {"revision": deleted["revision"]})
+    assert restarted["revision"] == deleted["revision"] + 1
+    assert restarted["scene"] == deleted["scene"] and not restarted["running"]
+    assert restarted["rerun"]["live"] == initial["rerun"]["live"]
+    assert restarted["rerun"]["recording_id"] == 2
+    archived, active = restarted["rerun"]["recordings"]
+    assert archived == initial_recording
+    assert active == {
+        "id": 2, "recording": restarted["rerun"]["recording"], "blueprint": restarted["rerun"]["blueprint"],
+    }
+    assert active["recording"] != archived["recording"] and active["blueprint"] != archived["blueprint"]
+    assert interface(archived["blueprint"], raw=True) == data
+
+    archived_path = tmp_path / "archived.rrd"
+    archived_reader = download_recording(interface, archived, archived_path)
+    assert archived_reader.recordings()[0].recording_id == initial_id
+    archived_rows = recorded_rows(archived_reader, {commands: {"StateChange:state"}, **clock_columns})
+    assert (started_time, [command]) in archived_rows[commands, "StateChange:state"]
+    archived_clock = sorted(archived_rows[clock])
+
+    active_path = tmp_path / "next.rrd"
+    active_reader = download_recording(interface, active, active_path)
+    assert active_reader.recordings()[0].recording_id != initial_id
+    active_rows = recorded_rows(active_reader, {
+        positions: {"Scalars:scalars"}, metadata: {"TextDocument:text"}, **clock_columns,
+    })
+    assert len(active_rows[positions, "Scalars:scalars"]) == 1
+    first_time, first_pose = active_rows[positions, "Scalars:scalars"][0]
+    assert first_time == 0 and first_pose == pytest.approx(motion["samples"][-1][arm]["positions_rad"])
+    initial_time, document = active_rows[metadata, "TextDocument:text"][0]
+    assert initial_time == 0 and json.loads(document[0])["scene"] == restarted["scene"]
+
+    next_clock = active_rows[clock]
+    deadline = monotonic() + 4
+    while len(next_clock) <= len(active_rows[clock]) and monotonic() < deadline:
+        sleep(0.5)
+        active_reader = download_recording(interface, active, active_path)
+        next_clock = recorded_rows(active_reader, clock_columns)[clock]
+    assert len(next_clock) > len(active_rows[clock])
+    archived_reader = download_recording(interface, archived, archived_path)
+    assert sorted(recorded_rows(archived_reader, clock_columns)[clock]) == archived_clock
+    if rerun.is_file():
+        subprocess.run([str(rerun), "rrd", "verify", str(archived_path), str(active_path)],
+                       check=True, capture_output=True, timeout=10)
+
 
 def test_controller_instances_get_distinct_recordings(tmp_path):
     recording_ids = []
     for index in range(2):
         with serve_interface(tmp_path) as request:
             state = request("/api/state")
-            reader = download_recording(request, state, tmp_path / f"instance-{index}.rrd")
+            reader = download_recording(request, state["rerun"], tmp_path / f"instance-{index}.rrd")
             recording_ids.append(reader.recordings()[0].recording_id)
     assert recording_ids[0] != recording_ids[1]
-    saved = (tmp_path / "recordings").glob("session-*/*.rrd")
+    saved = (tmp_path / "recordings").glob("session-*/recordings/1/*.rrd")
     assert sorted(RrdReader(path).recordings()[0].recording_id for path in saved) == sorted(recording_ids)
 
 

@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -27,6 +28,7 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
+RECORDING_ROUTE = re.compile(r"/recordings/(?:(?P<id>[1-9][0-9]{0,8})/)?(?P<name>controller\.(?:rrd|rbl))")
 
 
 class ControllerHandler(BaseHTTPRequestHandler):
@@ -55,7 +57,7 @@ class ControllerHandler(BaseHTTPRequestHandler):
             self.end_headers()
             shutil.copyfileobj(source, self.wfile)
 
-    def _send_recording(self, controller):
+    def _send_recording(self, controller, recording_id):
         # The live file gets its manifest when the stream closes. Finalize a
         # downloadable copy while the viewer and file keep the same recording.
         with TemporaryDirectory(prefix="clanka-download-") as directory:
@@ -66,7 +68,8 @@ class ControllerHandler(BaseHTTPRequestHandler):
             if not env.get("RERUN_CLI") and os.access(cli, os.X_OK):
                 env["RERUN_CLI"] = str(cli)
             try:
-                with controller.recording_snapshot() as (source, size), prefix.open("wb") as frozen:
+                with controller.recording_snapshot(recording_id) as (source, size), prefix.open("wb") as frozen:
+                    number = Path(source.name).parent.name
                     while size:
                         chunk = source.read(min(size, 1024 * 1024))
                         if not chunk:
@@ -77,11 +80,14 @@ class ControllerHandler(BaseHTTPRequestHandler):
                     [VIEWER, "rrd", "merge", prefix, "-o", snapshot],
                     env=env, check=True, capture_output=True,
                 )
+            except FileNotFoundError:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Recording not found."})
+                return
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 self.log_error("Rerun download failed: %s", exc)
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Could not prepare the Rerun recording."})
                 return
-            self._send_file(snapshot, "application/octet-stream", filename=f"clanka-{RECORDING_NAME}")
+            self._send_file(snapshot, "application/octet-stream", filename=f"clanka-{number}.rrd")
 
     def _local_request(self):
         port = self.server.server_port
@@ -101,11 +107,17 @@ class ControllerHandler(BaseHTTPRequestHandler):
         elif self.path in ASSETS:
             name, content_type = ASSETS[self.path]
             self._send_file(HERE / name, content_type)
-        elif self.path == f"/recordings/{RECORDING_NAME}":
-            self._send_recording(controller)
-        elif self.path == f"/recordings/{BLUEPRINT_NAME}":
-            self._send_file(controller.output_dir / BLUEPRINT_NAME, "application/octet-stream",
-                            filename=f"clanka-{BLUEPRINT_NAME}")
+        elif recording := RECORDING_ROUTE.fullmatch(self.path):
+            recording_id = int(recording["id"]) if recording["id"] else None
+            if recording["name"] == RECORDING_NAME:
+                self._send_recording(controller, recording_id)
+            else:
+                try:
+                    path = controller.recording_file(BLUEPRINT_NAME, recording_id)
+                except FileNotFoundError:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Recording not found."})
+                else:
+                    self._send_file(path, "application/octet-stream", filename=f"clanka-{path.parent.name}.rbl")
         else:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Route not found."})
 
@@ -130,7 +142,10 @@ class ControllerHandler(BaseHTTPRequestHandler):
         if not self._local_request():
             return
         controller = self.server.controller
-        operation = {"/api/scene": controller.edit, "/api/run": controller.run}.get(self.path)
+        operation = {
+            "/api/scene": controller.edit, "/api/run": controller.run,
+            "/api/recordings": controller.new_recording,
+        }.get(self.path)
         if operation is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Route not found."})
             return

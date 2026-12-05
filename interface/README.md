@@ -30,9 +30,10 @@ Rerun shows the robot, object poses and dimensions, joint data, tool targets,
 and timeline lanes for commands, actions, and the decision model. The
 Controller tab records scene edits and command outcomes. Each run includes
 the input scene, user command, decision prompts and choices, and action plan.
-Each controller instance appends to one recording and shares one blueprint.
-The app links to both files. Each session stores its recording, blueprint, and
-revision history in `recordings/interface/`.
+Each controller instance streams to one active recording. **New recording**
+finishes that `.rrd` and starts a separate file from the current scene and
+arm pose. Use the recording picker to download any recording or its
+blueprint. The files and revision history are saved in `recordings/interface/`.
 Motion telemetry uses `send_columns` batches containing only changed values.
 While the scene is idle, a clock update keeps the Rerun timeline advancing.
 Object and tool position trails show the five seconds leading up to the
