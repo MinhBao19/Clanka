@@ -22,6 +22,9 @@ opening Firefox. The desktop panel uses `xprop` from `x11-utils`. Set
 `CLANKA_FIREFOX` to use a specific Firefox executable.
 Drag the strip at the top to move the window.
 
+Run `python tools/desktop/install.py` to register the Ubuntu app entries for
+Clanka Controller and Rerun. Use `--port` if the controller uses a custom port.
+
 Add an object by entering its ID, tag, and pose. Select an existing object to
 move or delete it. Position uses metres in the displayed scene frame. Roll,
 pitch, and yaw use degrees. JEV and ChatGPT are available when their API keys
