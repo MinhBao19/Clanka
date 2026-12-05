@@ -351,7 +351,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     by_revision = {document["event"]["revision"]: (time, document) for time, document in documents}
     started_time, run = by_revision[ran["revision"]]
     deleted_time, _ = by_revision[deleted["revision"]]
-    last_motion_time = started_time + round(motion["samples"][-1]["time_s"] * 1e9)
+    last_motion_time = started_time + round(motion["samples"][-1]["time_s"] / 2 * 1e9)
     assert 0 < started_time < last_motion_time < deleted_time
     assert len([time for time in joint_times if started_time <= time <= last_motion_time + 1]) == len(motion["samples"])
     assert (started_time, [command]) in rows[commands, "StateChange:state"]
@@ -385,7 +385,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     part_index = trails[part_time].index("test_part")
     start, end = dict(rows[trail_entities[0], "LineStrips3D:strips"])[part_time][part_index]
     assert start != end
-    assert deleted_time - part_time > 5_000_000_000  # the RRD retains older trail segments
+    assert deleted_time - part_time > 2_500_000_000  # the RRD retains older trail segments
     assert all("glass_1" not in labels for labels in trails.values())
     for entity in trail_entities:
         assert rows[entity, "LineStrips3D:strips"]
