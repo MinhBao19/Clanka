@@ -6,7 +6,7 @@ class PerceptionClient:
 
     def __init__(
         self,
-        base_url="http://127.0.0.1:8001"
+        base_url="http://127.0.0.1:8003"
     ):
         self.base_url = base_url.rstrip("/")
 
@@ -53,7 +53,7 @@ def main():
 
     parser.add_argument(
         "--url",
-        default="http://127.0.0.1:8001"
+        default="http://127.0.0.1:8003"
     )
 
     args = parser.parse_args()

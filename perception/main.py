@@ -52,8 +52,8 @@ def draw_observation(image, observation):
         )
 
         label = (
-            f'{obj["label"]} '
-            f'{obj["confidence"]:.2f}'
+            f"{obj.get('id') or obj['label']} "
+            f"{obj['confidence']:.2f}"
         )
 
         cv2.putText(

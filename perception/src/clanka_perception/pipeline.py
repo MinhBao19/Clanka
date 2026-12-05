@@ -9,6 +9,7 @@ from clanka_perception.depth.geometric import (
     GeometricDepthEstimator
 )
 
+from clanka_perception.tracker import ObjectTracker
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -19,6 +20,12 @@ class PerceptionPipeline:
         self,
         config_dir: str | Path | None = None
     ):
+        self.tracker = ObjectTracker(
+            max_distance_px=120,
+            max_missed_frames=5
+        )
+
+        # Keep all your existing initialisation code below.
         self.config_dir = (
             Path(config_dir)
             if config_dir is not None
@@ -200,6 +207,8 @@ class PerceptionPipeline:
                 })
 
             objects.append(obj)
+
+        objects = self.tracker.update(objects)
 
         processing_ms = (
             time.perf_counter() - start

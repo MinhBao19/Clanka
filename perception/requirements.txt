@@ -17,3 +17,5 @@ pytest
 fastapi
 uvicorn
 requests
+
+rerun-sdk
