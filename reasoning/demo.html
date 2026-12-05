@@ -327,13 +327,13 @@
       };
       const transform = (x, y, z) => [[1,0,0,x],[0,1,0,y],[0,0,1,z],[0,0,0,1]];
       const exampleScene = {frame_id:"base", objects:[
-        {object_id:"glass_1", tag:"glass", transform:transform(.36,-.18,.05)},
-        {object_id:"coaster_1", tag:"coffee_coaster", transform:transform(.64,.16,.012),
+        {object_id:"glass_1", tag:"glass", transform:transform(.38,-.18,.05)},
+        {object_id:"coaster_1", tag:"coffee_coaster", transform:transform(.395,-.065,.012),
           placement_offset_m:[0,0,.05]},
-        {object_id:"bottle_1", tag:"bottle", transform:transform(.26,.19,.09)},
-        {object_id:"can_1", tag:"can", transform:transform(.49,.23,.06)},
-        {object_id:"trash_1", tag:"trash", transform:transform(.55,-.22,.025)},
-        {object_id:"bin_1", tag:"trash_bin", transform:transform(.72,-.13,.10)}
+        {object_id:"bottle_1", tag:"bottle", transform:transform(.44,.185,.09)},
+        {object_id:"can_1", tag:"can", transform:transform(.485,-.26,.06)},
+        {object_id:"trash_1", tag:"trash", transform:transform(.51,-.11,.025)},
+        {object_id:"bin_1", tag:"trash_bin", transform:transform(.695,-.145,.10)}
       ]};
       const el = id => document.getElementById(id);
       const workspace = el("workspace");

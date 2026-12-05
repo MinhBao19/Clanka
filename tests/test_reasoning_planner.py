@@ -366,10 +366,14 @@ def test_mixed_actions_keep_each_target_at_its_planned_pose(demo_scene):
         "pick_up", "move_to", "release", "move_relative", "reach",
     ]
     mix_return, placement = [a["target_transform"] for a in result["actions"] if a["action"] == "move_to"]
-    assert [row[3] for row in mix_return[:3]] == pytest.approx([0.36, -0.18, 0.07])
-    assert [row[3] for row in placement[:3]] == pytest.approx([0.64, 0.16, 0.062])
+    initial_glass, coaster = demo_scene["objects"][:2]
+    start_x, start_y, start_z = [row[3] for row in initial_glass["transform"][:3]]
+    coaster_x, coaster_y, coaster_z = [row[3] for row in coaster["transform"][:3]]
+    placement_z = coaster_z + coaster["placement_offset_m"][2]
+    assert [row[3] for row in mix_return[:3]] == pytest.approx([start_x, start_y, start_z + 0.02])
+    assert [row[3] for row in placement[:3]] == pytest.approx([coaster_x, coaster_y, placement_z])
     glass = result["final_scene"]["objects"][0]
-    assert [row[3] for row in glass["transform"][:3]] == pytest.approx([0.64, 0.15, 0.062])
+    assert [row[3] for row in glass["transform"][:3]] == pytest.approx([coaster_x, coaster_y - 0.01, placement_z])
     assert glass["on_target_id"] is None
 
 

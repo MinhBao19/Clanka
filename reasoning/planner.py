@@ -397,13 +397,26 @@ def _task_actions(goal: dict, objects: dict, held: str | None, phase: str, origi
     return [{"action": "release", "purpose": "return", "object_id": held, "target_id": held}]
 
 
-def _relation_plan(scene: dict, goal: dict, max_steps: int | None) -> dict:
+def _relation_plan(scene: dict, goal: dict, max_steps: int | None, *, tabletop_geometry=False) -> dict:
     if max_steps is None:
         steps_per_source = 6 if goal["relation"] in POUR_RELATIONS else 3
         max_steps = steps_per_source * len(_goal_object_ids(goal))
     objects = {obj["object_id"]: obj for obj in scene["objects"]}
     origins = {object_id: obj.copy() for object_id, obj in objects.items()}
+    relation = goal["relation"]
+    use_geometry = tabletop_geometry and relation in {"on", "inside"}
+    base = scene.get("base_from_frame")
+    if use_geometry:
+        from motion.placement import placement_transforms, validate_placement
+
+        for object_id in _goal_object_ids(goal):
+            if objects[object_id][RELATION_FIELDS[relation]] == goal["target_id"]:
+                try:
+                    validate_placement(objects, object_id, goal["target_id"], relation, base_from_frame=base)
+                except ValueError as error:
+                    return _result("no_plan", str(error), goal)
     held = staged = None
+    settling = None
     phase = ""
     visited = set()
     instructions = []
@@ -428,10 +441,19 @@ def _relation_plan(scene: dict, goal: dict, max_steps: int | None) -> dict:
             return _result("no_plan", "The current state has no available action.", goal)
 
         action = available[0]
-        instructions.append(action)
         obj = objects[action["object_id"]]
         action_type = action["action"]
         purpose = action.get("purpose")
+        if use_geometry and action_type == "move_to":
+            try:
+                arrival, settling = placement_transforms(objects, held, action["target_id"], relation,
+                                                         base_from_frame=base)
+            except ValueError as error:
+                return _result("no_plan", str(error), goal)
+            action["target_transform"] = arrival
+        if use_geometry and action_type == "release" and purpose == "drop":
+            action["target_transform"] = settling
+        instructions.append(action)
         if action_type == "pick_up":
             held = obj["object_id"]
             obj["on_target_id"] = None
@@ -470,12 +492,12 @@ def _nearest_arm(scene, obj):
     return "left" if y > 0 else "right"
 
 
-def _plan_clause(scene, goal, max_steps):
+def _plan_clause(scene, goal, max_steps, *, tabletop_geometry=False):
     kind = goal["relation"]
     if kind in GESTURES:
         return _gesture_plan(scene, goal, max_steps)
     if kind in RELATION_FIELDS:
-        return _relation_plan(scene, goal, max_steps)
+        return _relation_plan(scene, goal, max_steps, tabletop_geometry=tabletop_geometry)
     sources = _goal_object_ids(goal)
     if max_steps is not None and len(sources) > max_steps:
         return _result("no_plan", "The command exceeds the available action steps.", goal)
@@ -506,7 +528,7 @@ def _plan_clause(scene, goal, max_steps):
 
 
 def plan(scene: dict, command: str, choose: Choose, *, max_steps: int | None = None,
-         respect_manipulation_arm: bool = False) -> dict:
+         respect_manipulation_arm: bool = False, tabletop_geometry: bool = False) -> dict:
     """Ground each clause to allowlisted primitives and scene object IDs."""
     if not isinstance(command, str) or not command.strip():
         raise ValueError("command must be a nonempty string")
@@ -531,7 +553,7 @@ def plan(scene: dict, command: str, choose: Choose, *, max_steps: int | None = N
             elif relation not in PRIMITIVES:
                 goal["arm"] = arm
         remaining = None if max_steps is None else max_steps - len(actions)
-        result = _plan_clause(scene, goal, remaining)
+        result = _plan_clause(scene, goal, remaining, tabletop_geometry=tabletop_geometry)
         if result["status"] != "success":
             return result
         if arm:

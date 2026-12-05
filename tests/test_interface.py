@@ -189,7 +189,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
 
     test_part = {
         "object_id": "test_part", "tag": "part", "size_m": [0.07, 0.03, 0.01],
-        "transform": [[1, 0, 0, 0.45], [0, 1, 0, 0.17], [0, 0, 1, 0.05], [0, 0, 0, 1]],
+        "transform": [[1, 0, 0, 0.60], [0, 1, 0, 0.17], [0, 0, 1, 0.05], [0, 0, 0, 1]],
     }
     added = interface("/api/scene", {
         "revision": initial["revision"], "operation": "add", "object": test_part,
@@ -197,7 +197,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     assert added["revision"] == initial["revision"] + 1
     assert scene_object(added, "test_part")["size_m"] == test_part["size_m"]
 
-    moved_pose = transform(0.41, 0.15, 0.06)
+    moved_pose = transform(0.56, 0.15, 0.06)
     moved = interface("/api/scene", {
         "revision": added["revision"], "operation": "move", "object_id": "test_part",
         "transform": moved_pose,
@@ -462,6 +462,10 @@ def test_shuffle_seats_props_and_keeps_rerun_in_sync(interface, tmp_path):
             prior = scene_object(previous, obj["object_id"])
             assert obj["tag"] == prior["tag"] and obj["size_m"] == prior["size_m"]
             assert obj["transform"] != prior["transform"]
+            if obj["object_id"] != "custom":
+                stock = scene_object(initial, obj["object_id"])["transform"]
+                for axis in (0, 1):
+                    assert abs(obj["transform"][axis][3] - stock[axis][3]) <= 0.035 + 1e-9
             x, y, z = [row[3] for row in obj["transform"][:3]]
             w, d, h = obj["size_m"]
             assert z - h / 2 == pytest.approx(tabletop["height_m"])

@@ -219,7 +219,12 @@ async function fetchState(path, message, body, preferredId) {
     const payload = await response.json();
     if (signal?.aborted) return;
     if (!response.ok) {
-      if (payload.state) applyState(payload.state);
+      // Keep the entered pose available for correction after a layout rejection.
+      const sameScene = payload.state?.backend_pid === state?.backend_pid
+        && payload.state?.revision === state?.revision;
+      if (payload.state && !(path === "/api/scene" && response.status === 400 && sameScene)) {
+        applyState(payload.state);
+      }
       throw new Error(payload.error || `Request failed (HTTP ${response.status}).`);
     }
     if (path === "/api/recordings") byId("recording-select").value = "";

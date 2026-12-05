@@ -40,8 +40,15 @@ Clanka Controller and Rerun. Use `--port` if the controller uses a custom port.
 
 Add an object by entering its ID, tag, and pose. Select an existing object to
 move or delete it. Leave Z blank to seat an object on the table, or enter Z
-to set its height explicitly. **Shuffle** gives each existing object a new,
-upright position without overlap and clears its placement and pour state.
+to set its height explicitly. The controller checks the edited pose against
+the tabletop and the other props. **Shuffle** sets the props upright with
+at least 2 cm between their footprints and clears their placement and pour state.
+For the demo props it first tries positions within 3.5 cm of their stock X and Y
+coordinates. If they no longer fit there, it packs the available table space,
+preferring the center and keeping the glass and coaster on the same side where possible.
+On startup the controller repairs invalid placements in saved virtual scenes.
+For an `inside` command, it checks the modeled opening and room inside the
+destination before planning an arm motion.
 Position uses metres in the displayed scene frame. Roll, pitch, and yaw use
 degrees. JEV and ChatGPT are available when their API keys are configured.
 See the [decision model setup](../reasoning/README.md).

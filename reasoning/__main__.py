@@ -33,7 +33,8 @@ def load_provider_env() -> None:
             os.environ[name] = value
 
 
-def plan_request(scene, command, mode, *, decision_log=None, respect_manipulation_arm=False) -> dict:
+def plan_request(scene, command, mode, *, decision_log=None, respect_manipulation_arm=False,
+                 tabletop_geometry=False) -> dict:
     from .planner import plan
 
     if mode == "offline":
@@ -69,7 +70,8 @@ def plan_request(scene, command, mode, *, decision_log=None, respect_manipulatio
             return selected
 
         decide = choose_and_record
-    result = plan(scene, command, decide, respect_manipulation_arm=respect_manipulation_arm)
+    result = plan(scene, command, decide, respect_manipulation_arm=respect_manipulation_arm,
+                  tabletop_geometry=tabletop_geometry)
     result["command"] = command.strip()
     result["mode"] = mode
     return result
@@ -125,7 +127,8 @@ class DemoHandler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict) or "scene" not in payload or "command" not in payload:
                 raise ValueError("expected a scene and command")
-            result = plan_request(payload["scene"], payload["command"], payload.get("mode", "offline"))
+            result = plan_request(payload["scene"], payload["command"], payload.get("mode", "offline"),
+                                  tabletop_geometry=True)
         except ValueError as exc:
             self.send_json(HTTPStatus.BAD_REQUEST, {"status": "error", "message": str(exc)})
         except RuntimeError as exc:

@@ -17,10 +17,13 @@ from motion.kinematics import BaxterKinematics, MotionIKError
 from motion.keyframes import manipulation_profiles
 from motion.passive import PRIMITIVES
 from motion.rerun_export import ControllerRecording
-from motion.tabletop import TOP_Z, X_LIMITS, Y_LIMITS, place_on_table, shuffled_poses
+from motion.tabletop import (
+    TOP_Z, X_LIMITS, Y_LIMITS, place_on_table, repair_tabletop_scene, shuffled_poses,
+    validate_tabletop_placement,
+)
 from motion.trajectory import compile_trajectory
 from motion.voxels import object_size_m
-from reasoning.__main__ import MODES, plan_request
+from reasoning.__main__ import HERE as REASONING_DIR, MODES, plan_request
 from reasoning.planner import RELATION_FIELDS, validate_scene
 
 from . import BLUEPRINT_NAME, RECORDING_NAME
@@ -80,6 +83,11 @@ class ControllerSession:
         if demo_arm_udp and calibration is not None:
             raise ValueError("Choose either demo arm playback or calibrated hardware manipulation.")
         scene = _normalize_scene(calibration.scene(scene) if calibration else scene)
+        repaired = False
+        if calibration is None:
+            layout = repair_tabletop_scene(scene)
+            repaired = layout != scene
+            scene = layout
         self.output_dir = output_dir
         self.connect_url = connect_url
         self._backend_restartable = backend_restartable
@@ -106,6 +114,8 @@ class ControllerSession:
                 startup_message = "Scene ready. Demo arms aligned to Baxter feedback."
         elif calibration:
             self._hardware = HardwareClient(arm, self.model.joint_names_by_arm, hardware_port, calibration=calibration)
+        if repaired:
+            startup_message += " Corrected invalid tabletop placements in the saved scene."
         self._preview = None
         self._hardware_cancel = Event()
         self._hardware_worker = None
@@ -416,7 +426,8 @@ class ControllerSession:
         if self._calibration and (on_table or operation == "shuffle"):
             raise ValueError("Enter measured object poses for the calibrated tabletop.")
         if operation == "shuffle":
-            poses = shuffled_poses(scene)
+            reference = json.loads((REASONING_DIR / "demo_scene.json").read_text(encoding="utf-8"))
+            poses = shuffled_poses(scene, reference_scene=reference)
             for obj in objects:
                 obj["transform"] = poses[obj["object_id"]]
                 obj.update(dict.fromkeys(RELATION_FIELDS.values()))
@@ -450,9 +461,11 @@ class ControllerSession:
         else:
             raise ValueError("Choose add, move, delete, or shuffle.")
         updated = _normalize_scene({**scene, "objects": objects})
-        if on_table:
+        if self._calibration is None and operation in ("add", "move"):
             obj = next(obj for obj in updated["objects"] if obj["object_id"] == object_id)
-            obj["transform"] = place_on_table(updated, obj)
+            if on_table:
+                obj["transform"] = place_on_table(updated, obj)
+            validate_tabletop_placement(updated, obj)
         return self._publish(updated, {
             "kind": "edit", "status": "success", "message": message,
             "operation": operation, "object_id": object_id,
@@ -468,7 +481,14 @@ class ControllerSession:
         event = {"kind": "run", "command": command, "mode": mode, "decision": {"backend": mode}}
         try:
             plan = plan_request(scene, command, mode, decision_log=event["decision"],
-                                respect_manipulation_arm=self._demo_arm_udp)
+                                respect_manipulation_arm=self._demo_arm_udp,
+                                tabletop_geometry=self._calibration is None)
+            if self._calibration is None and plan["status"] == "success":
+                final_scene = plan["final_scene"]
+                for obj in final_scene["objects"]:
+                    validate_tabletop_placement(final_scene, obj)
+        except ValueError as exc:
+            return {**event, "status": "no_plan", "message": str(exc)}
         except RuntimeError as exc:
             return {**event, "status": "error", "message": str(exc)}
         event.update(plan=plan, status=plan["status"], message=plan["message"])
