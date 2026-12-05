@@ -1,0 +1,74 @@
+import json
+
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from motion.kinematics import BaxterKinematics, MotionIKError
+from motion.trajectory import compile_trajectory
+from reasoning.__main__ import HERE, plan_request
+
+
+@pytest.fixture(scope="module")
+def scene():
+    return json.loads((HERE / "demo_scene.json").read_text())
+
+
+@pytest.fixture(scope="module")
+def robot():
+    return BaxterKinematics("right")
+
+
+def test_real_baxter_model_compiles_a_pour_with_recorded_wrist_and_ik(scene, robot):
+    plan = plan_request(scene, "Pour the can into the glass.", "offline")
+    trajectory = compile_trajectory(plan, scene, robot, sample_hz=20)
+    samples = trajectory["samples"]
+    assert trajectory["final_held_object_id"] is None
+    np.testing.assert_allclose(np.diff([s["time_s"] for s in samples]), 0.05)
+    assert list(dict.fromkeys(s["action_index"] for s in samples[1:])) == list(range(len(plan["actions"])))
+    angles = np.array([s["right"]["positions_rad"] for s in samples])
+    speeds = np.array([s["right"]["velocities_rad_s"] for s in samples])
+    assert np.all(angles >= robot.limits[:, 0] - 1e-9)
+    assert np.all(angles <= robot.limits[:, 1] + 1e-9)
+    assert np.all(np.abs(speeds) <= robot.velocity_limits + 1e-9)
+    assert np.allclose([s["left"]["positions_rad"] for s in samples], robot.start_positions["left"])
+    assert not np.any([s["left"]["velocities_rad_s"] for s in samples])
+
+    wrist = trajectory["joint_names"]["right"].index("right_w2")
+    tilting = [s for s in samples if s["phase"] == "tilt"]
+    for row in tilting:
+        assert row["locked_joints_rad"]["right_w2"] == row["right"]["positions_rad"][wrist]
+    before = next(i for i, s in enumerate(samples) if s["phase"] == "tilt") - 1
+    assert tilting[-1]["right"]["positions_rad"][wrist] == pytest.approx(
+        samples[before]["right"]["positions_rad"][wrist] - 1.99
+    )
+    assert not np.allclose(samples[before]["right"]["positions_rad"][:4],
+                           tilting[-1]["right"]["positions_rad"][:4])
+    assert any(s["right"]["gripper_open"] == 0 for s in samples)
+    assert samples[-1]["right"]["gripper_open"] == 1
+
+    for knot in trajectory["keyframes"]:
+        sample = samples[knot["sample_index"]]
+        target, achieved = map(np.asarray, (sample["tool_target"], sample["tool_pose"]))
+        assert np.linalg.norm(target[:3, 3] - achieved[:3, 3]) < robot.position_tolerance_m
+        rotation_error = Rotation.from_matrix(target[:3, :3] @ achieved[:3, :3].T).magnitude()
+        assert rotation_error < robot.rotation_tolerance_rad
+
+
+def test_drop_releases_object_at_the_requested_pose(scene, robot):
+    action_plan = plan_request(scene, "Put the glass into the bin.", "offline")
+    trajectory = compile_trajectory(action_plan["actions"], scene, robot, sample_hz=12)
+    end = trajectory["samples"][-1]
+    assert end["action"] == "release"
+    assert end["object_poses"]["glass_1"] == action_plan["actions"][-1]["target_transform"]
+    assert trajectory["final_held_object_id"] is None
+
+
+def test_unreachable_tool_pose_reports_the_action_and_keyframe(robot):
+    far = np.eye(4)
+    far[0, 3] = 5.0
+    scene = {"frame_id": "base", "objects": [
+        {"object_id": "far", "tag": "object", "transform": far.tolist()},
+    ]}
+    with pytest.raises(MotionIKError, match=r"action 0 pick_up/pregrasp .*unreachable"):
+        compile_trajectory([{"action": "pick_up", "object_id": "far"}], scene, robot)

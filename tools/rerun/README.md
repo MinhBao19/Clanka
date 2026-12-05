@@ -49,6 +49,11 @@ flags such as `--velocity-range 0.01 --force-range 10` to inspect small signals.
 For the optional physical robot connection, see the
 [Baxter digital twin guide](../digital_twin/README.md).
 
+For planned joint motion, use the [motion compiler](../../motion/README.md).
+Open its recording in Rerun or pass
+`--connect rerun+http://127.0.0.1:9877/proxy` to send its separate recording
+and blueprint to the native viewer.
+
 ## Latency changes
 
 Pose reads use the binary snapshot API at 30 Hz, independently of 10 Hz joint

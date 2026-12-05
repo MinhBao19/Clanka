@@ -39,24 +39,21 @@ docker --version
 docker compose version
 ```
 
-This branch ships RobotSim as an archive, not as an unpacked backend checkout.
-If no simulator is already running on port 8001, extract the tracked full
-distribution and start its simulator only. Its default port is 8000, so the
-explicit port override below is required. This avoids relying on the ignored
-portable folder or leftovers on the development laptop.
+If no simulator is already running on port 8001, start the simulator from the
+tracked RobotSim checkout using the repository's Compose configuration.
 
 ```bash
-sha256sum -c RobotSim_v0.4.0-alpha.2_checksums.txt
-mkdir -p "$HOME/.cache/clanka-twin-backend"
-tar -xzf RobotSim_v0.4.0-alpha.2_full.tar.gz -C "$HOME/.cache/clanka-twin-backend"
-ROBOTSIM_API_PORT=8001 ROBOTSIM_UDP_HOST_PORT=5551 docker compose --project-directory "$HOME/.cache/clanka-twin-backend/RobotSim" up -d --build --wait simulator
+docker compose up -d --build --wait simulator
 curl --fail http://127.0.0.1:8001/api/v1/health
 ```
 
 Do not run this alongside another instance using the fixed `robotsim-core`
 container name. If you already have a healthy simulator on port 8001, reuse it.
-The archive and native-source tree are needed on the viewer laptop; virtual
+The RobotSim and native-source trees are needed on the viewer laptop. Virtual
 environments, `target/`, `.env.twin` and recorded data are recreated locally.
+
+Use the [motion compiler](../../motion/README.md) to preview reasoning plans
+as simulated joint trajectories and Rerun recordings.
 
 ### ROS host
 

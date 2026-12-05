@@ -1,0 +1,305 @@
+"""Columnar Rerun recording of a simulated Baxter motion plan."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import rerun as rr
+import rerun.blueprint as rrb
+from scipy.spatial.transform import Rotation
+
+
+APPLICATION_ID = "clanka_baxter_motion"
+TIMELINE = "sim_time"
+BATCH_SIZE = 256
+ARM_NAMES = ("left", "right")
+ARM_PALETTE = [(91, 155, 241), (250, 156, 76), (85, 202, 168), (194, 129, 238),
+               (239, 103, 123), (223, 203, 81), (131, 191, 87)]
+
+
+def _blueprint():
+    def plot(title, content):
+        return rrb.TimeSeriesView(name=title, origin="/telemetry", contents=content)
+
+    return rrb.Blueprint(
+        rrb.Horizontal(
+            rrb.Spatial3DView(name="Baxter digital twin", origin="/world"),
+            rrb.Vertical(
+                rrb.Tabs(
+                    plot("Left arm angles (rad)", "/telemetry/baxter/left/positions"),
+                    plot("Right arm angles (rad)", "/telemetry/baxter/right/positions"),
+                    plot("Joint velocities (rad/s)", "/telemetry/baxter/**/velocities"),
+                    plot("Gripper openings", "/telemetry/baxter/**/gripper_open"),
+                    plot("Tool errors", "/telemetry/tool/**"),
+                    plot("Action and keyframe constraints", ["/telemetry/plan/**", "/telemetry/locks/**"]),
+                ),
+                rrb.TextLogView(name="Actions and phases", origin="/events"),
+                row_shares=[3, 2],
+            ),
+            column_shares=[3, 2],
+        ),
+        rrb.TimePanel(timeline=TIMELINE),
+        auto_layout=False,
+        auto_views=False,
+    )
+
+
+def _time(seconds):
+    return [rr.TimeColumn(TIMELINE, duration=np.rint(
+        np.asarray(seconds, dtype=np.float64) * 1e9
+    ).astype("timedelta64[ns]"))]
+
+
+def _transforms(recording, path, indexes, matrices):
+    transforms = np.asarray(matrices, dtype=np.float64)
+    recording.send_columns(
+        path,
+        indexes=indexes,
+        columns=rr.Transform3D.columns(
+            translation=transforms[:, :3, 3],
+            quaternion=Rotation.from_matrix(transforms[:, :3, :3]).as_quat(),
+        ),
+        strict=True,
+    )
+
+
+def _scalars(recording, path, indexes, values):
+    array = np.asarray(values, dtype=np.float64)
+    columns = rr.Scalars.columns(scalars=array.reshape(-1))
+    if array.ndim == 2:
+        columns = columns.partition([array.shape[1]] * len(array))
+    recording.send_columns(path, indexes=indexes, columns=columns, strict=True)
+
+
+def _entity_part(name):
+    return rr.escape_entity_path_part(str(name))
+
+
+def _axes(recording, path, length=0.06):
+    recording.log(
+        path,
+        rr.Arrows3D(
+            vectors=np.eye(3) * length,
+            colors=[(243, 102, 97), (113, 218, 163), (107, 168, 248)],
+            radii=0.0025,
+        ),
+        static=True,
+    )
+
+
+def _link_path(name):
+    # This is the world/bodies namespace used by the native twin bridge.
+    return f"world/bodies/{_entity_part(name)}"
+
+
+def _geometry(mj_model, geom_id):
+    import mujoco
+
+    kind = mujoco.mjtGeom(mj_model.geom_type[geom_id])
+    size = mj_model.geom_size[geom_id]
+    rgba = mj_model.geom_rgba[geom_id]
+    material_id = int(mj_model.geom_matid[geom_id])
+    if material_id >= 0 and np.array_equal(rgba, np.array([0.5, 0.5, 0.5, 1.0])):
+        rgba = mj_model.mat_rgba[material_id]
+    color = np.rint(np.clip(rgba, 0, 1) * 255).astype(np.uint8)
+
+    if kind == mujoco.mjtGeom.mjGEOM_MESH:
+        mesh_id = int(mj_model.geom_dataid[geom_id])
+        vertex_start = int(mj_model.mesh_vertadr[mesh_id])
+        vertex_end = vertex_start + int(mj_model.mesh_vertnum[mesh_id])
+        face_start = int(mj_model.mesh_faceadr[mesh_id])
+        face_end = face_start + int(mj_model.mesh_facenum[mesh_id])
+        return rr.Mesh3D(
+            vertex_positions=mj_model.mesh_vert[vertex_start:vertex_end],
+            triangle_indices=mj_model.mesh_face[face_start:face_end],
+            albedo_factor=color,
+        )
+    if kind == mujoco.mjtGeom.mjGEOM_BOX:
+        return rr.Boxes3D(half_sizes=[size], colors=[color], fill_mode="solid")
+    if kind == mujoco.mjtGeom.mjGEOM_SPHERE:
+        return rr.Ellipsoids3D(radii=[size[0]], colors=[color], fill_mode="solid")
+    if kind == mujoco.mjtGeom.mjGEOM_ELLIPSOID:
+        return rr.Ellipsoids3D(half_sizes=[size], colors=[color], fill_mode="solid")
+    if kind == mujoco.mjtGeom.mjGEOM_CAPSULE:
+        return rr.Capsules3D(
+            lengths=[2 * size[1]], radii=[size[0]], colors=[color],
+            translations=[[0, 0, -size[1]]],
+        )
+    if kind == mujoco.mjtGeom.mjGEOM_CYLINDER:
+        return rr.Cylinders3D(lengths=[2 * size[1]], radii=[size[0]], colors=[color])
+    return None
+
+
+def _static_robot(recording, model, names):
+    mj_model = getattr(model, "mj_model", None)
+    logged = set()
+    if mj_model is not None:
+        visual_bodies = set(mj_model.geom_bodyid[mj_model.geom_group == 2].tolist())
+        for geom_id, body_id in enumerate(mj_model.geom_bodyid.tolist()):
+            body_name = mj_model.body(body_id).name
+            link = body_id if body_id in names else body_name
+            if link not in names:
+                continue
+            collision = mj_model.geom_group[geom_id] == 3 or (
+                body_id in visual_bodies and mj_model.geom_group[geom_id] == 0
+                and (mj_model.geom_contype[geom_id] or mj_model.geom_conaffinity[geom_id])
+            )
+            if collision or body_name.startswith("collision_"):
+                continue
+            visual = _geometry(mj_model, geom_id)
+            if visual is None:
+                continue
+            path = f"{_link_path(link)}/geometry/{geom_id}"
+            recording.log(
+                path,
+                rr.Transform3D(
+                    translation=mj_model.geom_pos[geom_id],
+                    quaternion=mj_model.geom_quat[geom_id][[1, 2, 3, 0]],
+                ),
+                visual,
+                static=True,
+            )
+            logged.add(link)
+    for name in names - logged:
+        recording.log(
+            _link_path(name),
+            rr.Points3D([[0, 0, 0]], radii=0.004, colors=[(111, 130, 150)]),
+            static=True,
+        )
+
+
+def _link_poses(model, samples):
+    return [
+        model.links(
+            sample["left"]["positions_rad"],
+            sample["right"]["positions_rad"],
+            grippers={arm: sample[arm]["gripper_open"] for arm in ARM_NAMES},
+        )
+        for sample in samples
+    ]
+
+
+def _events(recording, samples):
+    transitions = []
+    previous = None
+    for sample in samples:
+        event = (sample["action_index"], sample["action"], sample["phase"],
+                 sample["object_id"], sample["target_id"])
+        if event == previous:
+            continue
+        index, action, phase, object_id, target_id = event
+        participants = " → ".join(str(item) for item in (object_id, target_id) if item is not None)
+        label = f"{index + 1}. {action} / {phase}" if index >= 0 else f"{action} / {phase}"
+        transitions.append((sample["time_s"], f"{label}  {participants}".strip()))
+        previous = event
+    recording.send_columns(
+        "events/actions",
+        indexes=_time([time for time, _ in transitions]),
+        columns=rr.TextLog.columns(text=[message for _, message in transitions]),
+        strict=True,
+    )
+
+
+def _sample_batch(recording, samples, link_poses, object_ids):
+    indexes = _time([sample["time_s"] for sample in samples])
+    for link in link_poses[0]:
+        _transforms(recording, _link_path(link), indexes, [poses[link] for poses in link_poses])
+    for object_id in object_ids:
+        _transforms(
+            recording, f"world/objects/{_entity_part(object_id)}", indexes,
+            [sample["object_poses"][object_id] for sample in samples],
+        )
+    transforms = {}
+    for item, field in (("target", "tool_target"), ("achieved", "tool_pose")):
+        transforms[item] = np.asarray([sample[field] for sample in samples])
+        _transforms(recording, f"world/tool/{item}", indexes, transforms[item])
+    target, achieved = transforms["target"], transforms["achieved"]
+    distance = np.linalg.norm(target[:, :3, 3] - achieved[:, :3, 3], axis=1)
+    rotation_delta = target[:, :3, :3] @ achieved[:, :3, :3].transpose(0, 2, 1)
+    orientation = Rotation.from_matrix(rotation_delta).magnitude()
+    _scalars(recording, "telemetry/tool/position_error_m", indexes, distance)
+    _scalars(recording, "telemetry/tool/orientation_error_rad", indexes, orientation)
+
+    for arm in ARM_NAMES:
+        path = f"telemetry/baxter/{arm}"
+        for name, field in (("positions", "positions_rad"), ("velocities", "velocities_rad_s"),
+                            ("gripper_open", "gripper_open")):
+            _scalars(recording, f"{path}/{name}", indexes, [sample[arm][field] for sample in samples])
+
+    _scalars(recording, "telemetry/plan/action_index", indexes, [s["action_index"] for s in samples])
+    _scalars(recording, "telemetry/plan/locked_joint_count", indexes,
+             [len(s["locked_joints_rad"]) for s in samples])
+    locked_names = sorted({name for s in samples for name in s["locked_joints_rad"]})
+    for name in locked_names:
+        subset = [s for s in samples if name in s["locked_joints_rad"]]
+        _scalars(recording, f"telemetry/locks/{_entity_part(name)}", _time([s["time_s"] for s in subset]),
+                 [s["locked_joints_rad"][name] for s in subset])
+
+
+def export_rerun(trajectory: dict, scene: dict, model, recording_path: Path,
+                 blueprint_path: Path, connect_url: str | None = None):
+    """Write the trajectory recording and its blueprint, optionally mirroring to a viewer."""
+    samples = trajectory["samples"]
+    if not samples:
+        raise ValueError("cannot export a Rerun recording without trajectory samples")
+
+    recording_path = Path(recording_path)
+    blueprint_path = Path(blueprint_path)
+    if recording_path.resolve() == blueprint_path.resolve():
+        raise ValueError("Rerun recording and blueprint paths must be different")
+    for destination in (recording_path, blueprint_path):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+
+    view = _blueprint()
+    view.save(APPLICATION_ID, blueprint_path)
+    stream = rr.RecordingStream(APPLICATION_ID)
+    sinks = [rr.FileSink(recording_path)]
+    if connect_url:
+        sinks.append(rr.GrpcSink(connect_url))
+    stream.set_sinks(*sinks, default_blueprint=view)
+    try:
+        stream.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+        stream.log(
+            "metadata/trajectory",
+            rr.TextDocument(json.dumps({
+                key: trajectory[key] for key in ("frame_id", "active_arm", "joint_names")
+            }, indent=2), media_type="application/json"),
+            static=True,
+        )
+        object_ids = []
+        for obj in scene["objects"]:
+            object_id = obj["object_id"]
+            object_ids.append(object_id)
+            path = f"world/objects/{_entity_part(object_id)}"
+            stream.log(path, rr.Points3D(
+                [[0, 0, 0]], radii=0.012, colors=[(232, 168, 82)],
+                labels=[f"{obj['tag']} · {object_id}"], show_labels=True,
+            ), static=True)
+            _axes(stream, path, length=0.035)
+        for name, color, field in (
+            ("target", (241, 165, 82), "tool_target"),
+            ("achieved", (88, 194, 226), "tool_pose"),
+        ):
+            _axes(stream, f"world/tool/{name}")
+            if len(samples) > 1:
+                points = [np.asarray(sample[field])[:3, 3] for sample in samples]
+                stream.log(f"world/tool_paths/{name}", rr.LineStrips3D(
+                    [points], colors=[color], radii=0.002,
+                ), static=True)
+        for arm in ARM_NAMES:
+            for item in ("positions", "velocities"):
+                stream.log(
+                    f"telemetry/baxter/{arm}/{item}",
+                    rr.SeriesLines(names=trajectory["joint_names"][arm], colors=ARM_PALETTE),
+                    static=True,
+                )
+        _events(stream, samples)
+        for start in range(0, len(samples), BATCH_SIZE):
+            batch = samples[start:start + BATCH_SIZE]
+            poses = _link_poses(model, batch)
+            if start == 0:
+                _static_robot(stream, model, set(poses[0]))
+            _sample_batch(stream, batch, poses, object_ids)
+        stream.flush(timeout_sec=15)
+    finally:
+        stream.disconnect()

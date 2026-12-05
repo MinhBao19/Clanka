@@ -108,6 +108,9 @@ See [bridge details](tools/rerun/README.md).
 
 ## Native Rerun and digital twin
 
+To turn a reasoning plan and a tagged scene into Baxter joint trajectories and
+an interactive Rerun replay, use the [motion compiler](motion/README.md).
+
 To use the patched Rerun viewer with simulation, run the following from the
 repository root:
 
