@@ -69,6 +69,7 @@ main { padding-block: 1.4rem 2.5rem; }
 .command-controls button { justify-self: end; }
 .message { min-height: 2.65rem; padding: 0.62rem 0.2rem; color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
 .message[data-kind="success"] { color: var(--accent); }
+.message[data-kind="running"] { color: #f6d38f; }
 .message[data-kind="error"] { color: #ffb3b3; }
 .scene-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.6rem; padding: clamp(1rem, 3vw, 1.3rem); border-bottom: 1px solid var(--border); }
 .scene-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }

@@ -57,18 +57,25 @@ class ControllerHandler(BaseHTTPRequestHandler):
         # The live file gets its manifest when the stream closes. Finalize a
         # downloadable copy while the viewer and file keep the same recording.
         with TemporaryDirectory(prefix="clanka-download-") as directory:
+            prefix = Path(directory) / "snapshot.rrd"
             snapshot = Path(directory) / RECORDING_NAME
             env = os.environ.copy()
             cli = Path(sys.executable).with_name("rerun")
             if not env.get("RERUN_CLI") and os.access(cli, os.X_OK):
                 env["RERUN_CLI"] = str(cli)
             try:
-                with controller.recording_access:
-                    subprocess.run(
-                        [VIEWER, "rrd", "merge", controller.output_dir / RECORDING_NAME, "-o", snapshot],
-                        env=env, check=True, capture_output=True,
-                    )
-            except (OSError, subprocess.SubprocessError) as exc:
+                with controller.recording_snapshot() as (source, size), prefix.open("wb") as frozen:
+                    while size:
+                        chunk = source.read(min(size, 1024 * 1024))
+                        if not chunk:
+                            raise OSError("The recording ended before the snapshot was complete.")
+                        frozen.write(chunk)
+                        size -= len(chunk)
+                subprocess.run(
+                    [VIEWER, "rrd", "merge", prefix, "-o", snapshot],
+                    env=env, check=True, capture_output=True,
+                )
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 self.log_error("Rerun download failed: %s", exc)
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Could not prepare the Rerun recording."})
                 return
@@ -134,7 +141,10 @@ class ControllerHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.CONFLICT, {"error": "The controller is busy.", "state": controller.state})
             return
         try:
-            if payload["revision"] != controller.state["revision"]:
+            if controller.state["running"]:
+                status = HTTPStatus.CONFLICT
+                response = {"error": "A simulation is running.", "state": controller.state}
+            elif payload["revision"] != controller.state["revision"]:
                 status = HTTPStatus.CONFLICT
                 response = {"error": "The scene changed. Review it and retry.", "state": controller.state}
             else:

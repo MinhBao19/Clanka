@@ -237,12 +237,23 @@ def _link_poses(model, samples):
     ]
 
 
-def _states(recording, samples, commands):
+def _state_columns(recording, name, events):
+    recording.send_columns(
+        f"events/timeline/{name}",
+        indexes=_time([time for time, _ in events]),
+        columns=rr.StateChange.columns(state=[value for _, value in events]),
+        strict=True,
+    )
+
+
+def _states(recording, samples, commands, previous=None):
     lanes = {
         "01_command": [],
         "02_action": [],
         "03_phase": [],
     }
+    if previous is None:
+        previous = {}
     command = "—"
     remaining = iter(commands)
     pending = next(remaining, None)
@@ -255,21 +266,17 @@ def _states(recording, samples, commands):
         action_label = ACTION_LABELS.get(action, action.replace("_", " ").capitalize())
         step = f"{index + 1} {action_label}" if index >= 0 else "Ready"
         states = (command, step, PHASE_LABELS.get(phase, phase.replace("_", " ").capitalize()))
-        for lane, state in zip(lanes.values(), states):
-            if not lane or lane[-1][1] != state:
+        for (name, lane), state in zip(lanes.items(), states):
+            if previous.get(name) != state:
                 lane.append((sample["time_s"], state))
+                previous[name] = state
     for name, events in lanes.items():
-        recording.send_columns(
-            f"events/timeline/{name}",
-            indexes=_time([time for time, _ in events]),
-            columns=rr.StateChange.columns(state=[value for _, value in events]),
-            strict=True,
-        )
+        if events:
+            _state_columns(recording, name, events)
 
 
-def _events(recording, samples):
+def _events(recording, samples, previous=None):
     transitions = []
-    previous = None
     for sample in samples:
         event = (sample["action_index"], sample["action"], sample["phase"],
                  sample["object_id"], sample["target_id"])
@@ -280,12 +287,14 @@ def _events(recording, samples):
         label = f"{index + 1}. {action} / {phase}" if index >= 0 else f"{action} / {phase}"
         transitions.append((sample["time_s"], f"{label}  {participants}".strip()))
         previous = event
-    recording.send_columns(
-        "events/actions",
-        indexes=_time([time for time, _ in transitions]),
-        columns=rr.TextLog.columns(text=[message for _, message in transitions]),
-        strict=True,
-    )
+    if transitions:
+        recording.send_columns(
+            "events/actions",
+            indexes=_time([time for time, _ in transitions]),
+            columns=rr.TextLog.columns(text=[message for _, message in transitions]),
+            strict=True,
+        )
+    return previous
 
 
 def _controller_context(recording, controller, scene, time_s):
@@ -302,45 +311,35 @@ def _controller_context(recording, controller, scene, time_s):
         "metadata/controller",
         rr.TextDocument(json.dumps(document, indent=2, allow_nan=False), media_type="application/json"),
     )
-    recording.send_columns(
-        "events/controller",
-        indexes=_time([time_s]),
-        columns=rr.TextLog.columns(text=[controller["message"]]),
-        strict=True,
-    )
     model = decision.get("model") or controller.get("mode") or "—"
-    recording.send_columns(
-        "events/timeline/04_model",
-        indexes=_time([time_s]),
-        columns=rr.StateChange.columns(state=[model]),
-        strict=True,
-    )
+    _state_columns(recording, "04_model", [(time_s, model)])
 
 
-def _sample_batch(recording, samples, link_poses, object_ids):
-    indexes = _time([sample["time_s"] for sample in samples])
+def _sample_data(samples, link_poses, object_ids):
     for link in link_poses[0]:
-        _transforms(recording, _link_path(link), indexes, [poses[link] for poses in link_poses])
+        yield _link_path(link), [poses[link] for poses in link_poses], _transforms
     for object_id in object_ids:
-        _transforms(
-            recording, f"world/objects/{_entity_part(object_id)}", indexes,
-            [sample["object_poses"][object_id] for sample in samples],
-        )
+        yield _object_path(object_id), [sample["object_poses"][object_id] for sample in samples], _transforms
     for item, field in (("target", "tool_target"), ("achieved", "tool_pose")):
-        _transforms(recording, f"world/tool/{item}", indexes, [sample[field] for sample in samples])
+        yield f"world/tool/{item}", [sample[field] for sample in samples], _transforms
     distance, orientation = _tool_errors(samples)
-    _scalars(recording, "telemetry/tool/position_error_m", indexes, distance)
-    _scalars(recording, "telemetry/tool/orientation_error_rad", indexes, orientation)
+    yield "telemetry/tool/position_error_m", distance, _scalars
+    yield "telemetry/tool/orientation_error_rad", orientation, _scalars
 
     for arm in ARM_NAMES:
         path = f"telemetry/baxter/{arm}"
         for name, field in (("positions", "positions_rad"), ("velocities", "velocities_rad_s"),
                             ("gripper_open", "gripper_open")):
-            _scalars(recording, f"{path}/{name}", indexes, [sample[arm][field] for sample in samples])
+            yield f"{path}/{name}", [sample[arm][field] for sample in samples], _scalars
 
-    _scalars(recording, "telemetry/plan/action_index", indexes, [s["action_index"] for s in samples])
-    _scalars(recording, "telemetry/plan/locked_joint_count", indexes,
-             [len(s["locked_joints_rad"]) for s in samples])
+    yield "telemetry/plan/action_index", [s["action_index"] for s in samples], _scalars
+    yield "telemetry/plan/locked_joint_count", [len(s["locked_joints_rad"]) for s in samples], _scalars
+
+
+def _sample_batch(recording, samples, link_poses, object_ids):
+    indexes = _time([sample["time_s"] for sample in samples])
+    for path, values, write in _sample_data(samples, link_poses, object_ids):
+        write(recording, path, indexes, values)
     locked_names = sorted({name for s in samples for name in s["locked_joints_rad"]})
     for name in locked_names:
         subset = [s for s in samples if name in s["locked_joints_rad"]]
@@ -368,7 +367,7 @@ def _open_recording(recording_path, blueprint_path, connect_url, recording_id=No
     return stream
 
 
-def _static_recording(stream, trajectory):
+def _static_recording(stream, trajectory, *, deltas=False):
     stream.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
     stream.log(
         "metadata/trajectory",
@@ -379,13 +378,21 @@ def _static_recording(stream, trajectory):
     )
     for name in ("target", "achieved"):
         _axes(stream, f"world/tool/{name}")
+    style = {"interpolation_mode": rr.components.InterpolationMode.StepAfter} if deltas else {}
     for arm in ARM_NAMES:
         for item in ("positions", "velocities"):
             stream.log(
                 f"telemetry/baxter/{arm}/{item}",
-                rr.SeriesLines(names=trajectory["joint_names"][arm], colors=ARM_PALETTE),
+                rr.SeriesLines(names=trajectory["joint_names"][arm], colors=ARM_PALETTE, **style),
                 static=True,
             )
+    if deltas:
+        for path in (
+            *(f"baxter/{arm}/gripper_open" for arm in ARM_NAMES),
+            "tool/position_error_m", "tool/orientation_error_rad",
+            "plan/action_index", "plan/locked_joint_count",
+        ):
+            stream.log(f"telemetry/{path}", rr.SeriesLines(**style), static=True)
 
 
 def _object_styles(trajectory, scene):
@@ -454,12 +461,19 @@ class ControllerRecording:
         self._next_time = 0.0
         self._objects = None
         self._has_tool_paths = False
+        self._commands = []
+        self._last_event = None
+        self._last_states = {}
+        self._last_values = {}
+        self._locked_names = set()
+        self._link_configuration = None
+        self._last_link_poses = {}
 
-    def append(self, trajectory, scene, model, *, controller):
-        if not trajectory["samples"]:
-            raise ValueError("cannot append a Rerun recording without trajectory samples")
-        samples = [{**sample, "time_s": self._next_time + sample["time_s"]}
-                   for sample in trajectory["samples"]]
+    def begin(self, trajectory, scene, model, *, controller, time_s: float):
+        """Log context and planned paths before live samples become due."""
+        samples = trajectory["samples"]
+        if not samples:
+            raise ValueError("cannot begin a Rerun recording without trajectory samples")
         styles = _object_styles(trajectory, scene)
         first = self._objects is None
         previous = self._objects or {}
@@ -472,27 +486,113 @@ class ControllerRecording:
             view.save(APPLICATION_ID, self._blueprint_path)
             stream.send_blueprint(view, make_active=self._live, make_default=True)
             stream.send_recording_name(f"Controller · {self._recording_id.hex[:8]}")
-            _static_recording(stream, trajectory)
+            _static_recording(stream, trajectory, deltas=True)
+            _static_robot(stream, model, set(self._link_poses(samples[0], model)))
 
-        start = samples[0]["time_s"]
-        stream.set_time(TIMELINE, duration=start)
+        stream.set_time(TIMELINE, duration=np.timedelta64(round(time_s * 1e9), "ns"))
         for object_id in previous.keys() - styles.keys():
             path = _object_path(object_id)
             stream.log(path, rr.Clear())
             stream.log(f"{path}/voxels", rr.Clear())
+            self._last_values.pop(path, None)
         for object_id, style in styles.items():
             if style != previous.get(object_id):
                 _log_object(stream, object_id, style, static=False)
         _tool_paths(stream, samples, static=False, clear=self._has_tool_paths)
-        _controller_context(stream, controller, scene, start)
+        _controller_context(stream, controller, scene, time_s)
+        self.note(time_s, controller["message"])
         commands = trajectory.get("command_segments", [])
         if not commands and (command := controller.get("command")):
             commands = [{"action_index": 0, "command": command}]
-        _log_samples(stream, samples, model, styles, commands, initialize=first)
-        stream.flush(timeout_sec=15)
-
         self._objects = styles
         self._has_tool_paths = len(samples) > 1
+        self._commands = commands
+        self._last_event = None
+        self._last_states = {}
+
+    def _link_poses(self, sample, model):
+        positions = tuple(tuple(sample[arm]["positions_rad"]) for arm in ARM_NAMES)
+        openings = tuple(sample[arm]["gripper_open"] for arm in ARM_NAMES)
+        configuration = (model, positions, openings)
+        if configuration != self._link_configuration:
+            self._last_link_poses = model.links(*positions, grippers=dict(zip(ARM_NAMES, openings)))
+            self._link_configuration = configuration
+        return self._last_link_poses
+
+    def _write_changed(self, path, times, values, write):
+        previous = self._last_values.get(path)
+        changed = []
+        cleared = []
+        for time_s, value in zip(times, values):
+            if value is previous or np.array_equal(value, previous):
+                continue
+            if value is None:
+                cleared.append(time_s)
+            else:
+                changed.append((time_s, value))
+            previous = value
+        if changed:
+            change_times, change_values = zip(*changed)
+            write(self._stream, path, _time(change_times), change_values)
+        if cleared:
+            self._stream.send_columns(
+                path, indexes=_time(cleared), columns=rr.Clear.columns(is_recursive=[False] * len(cleared)),
+                strict=True,
+            )
+        if changed or cleared:
+            if previous is None:
+                self._last_values.pop(path, None)
+            else:
+                self._last_values[path] = np.array(previous, copy=True)
+
+    def _write_batch(self, samples, model):
+        times = [sample["time_s"] for sample in samples]
+        links = [self._link_poses(sample, model) for sample in samples]
+        for path, values, write in _sample_data(samples, links, self._objects):
+            self._write_changed(path, times, values, write)
+
+        locks = [s["locked_joints_rad"] for s in samples]
+        for name in sorted(self._locked_names.union(*locks)):
+            self._write_changed(f"telemetry/locks/{_entity_part(name)}", times,
+                                [row.get(name) for row in locks], _scalars)
+        self._locked_names = set(locks[-1])
+
+    def write_samples(self, samples, model):
+        """Write changed states and telemetry at each sample's absolute sim time."""
+        if self._objects is None:
+            raise RuntimeError("begin must precede controller samples")
+        for start in range(0, len(samples), BATCH_SIZE):
+            batch = samples[start:start + BATCH_SIZE]
+            self._last_event = _events(self._stream, batch, self._last_event)
+            _states(self._stream, batch, self._commands, self._last_states)
+            self._write_batch(batch, model)
+
+    def heartbeat(self, time_s):
+        """Advance the sim timeline without repeating scene or joint values."""
+        _scalars(self._stream, "telemetry/sim/clock", _time([time_s]), [time_s])
+
+    def note(self, time_s, message, *, idle=False):
+        """Log a status and optionally mark motion idle while keeping command/model lanes."""
+        self._stream.send_columns(
+            "events/controller", indexes=_time([time_s]), columns=rr.TextLog.columns(text=[message]), strict=True,
+        )
+        if idle:
+            for name, state in (("02_action", "Ready"), ("03_phase", "Idle")):
+                if self._last_states.get(name) != state:
+                    _state_columns(self._stream, name, [(time_s, state)])
+                    self._last_states[name] = state
+
+    def flush(self, *, timeout_sec=15):
+        self._stream.flush(timeout_sec=timeout_sec)
+
+    def append(self, trajectory, scene, model, *, controller):
+        samples = [{**sample, "time_s": self._next_time + sample["time_s"]}
+                   for sample in trajectory["samples"]]
+        if not samples:
+            raise ValueError("cannot append a Rerun recording without trajectory samples")
+        self.begin(trajectory, scene, model, controller=controller, time_s=samples[0]["time_s"])
+        self.write_samples(samples, model)
+        self.flush()
         self._next_time = samples[-1]["time_s"] + 1 / trajectory.get("sample_hz", 30)
 
     def close(self):

@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from selectors import EVENT_READ, DefaultSelector
 from signal import SIGINT
+from time import monotonic, sleep
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -101,6 +102,17 @@ def recorded_rows(reader, components):
     return rows
 
 
+def completed_run(request, started):
+    assert started["running"] and started["last_event"]["status"] == "running"
+    deadline = monotonic() + 20
+    state = started
+    while state["running"] and monotonic() < deadline:
+        sleep(0.1)
+        state = request("/api/state")
+    assert not state["running"], state["last_event"]
+    return state
+
+
 def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     assert b"<html" in interface("/", raw=True)
     initial = interface("/api/state")
@@ -110,6 +122,17 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     assert initial["rerun"]["live"] is False
     initial_reader = download_recording(interface, initial, tmp_path / "initial.rrd")
     initial_id = initial_reader.recordings()[0].recording_id
+    clock = ("/telemetry/sim/clock", "Scalars:scalars")
+    clock_columns = {clock[0]: {clock[1]}}
+    first_clock = recorded_rows(initial_reader, clock_columns)[clock]
+    idle_clock = first_clock
+    deadline = monotonic() + 4
+    while len(idle_clock) == len(first_clock) and monotonic() < deadline:
+        sleep(0.5)
+        idle_reader = download_recording(interface, initial, tmp_path / "idle.rrd")
+        idle_clock = recorded_rows(idle_reader, clock_columns)[clock]
+    assert len(idle_clock) > len(first_clock)
+    assert interface("/api/state") == initial
 
     test_part = {
         "object_id": "test_part", "tag": "part", "size_m": [0.07, 0.03, 0.01],
@@ -130,9 +153,28 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     assert scene_object(moved, "test_part")["transform"] == moved_pose
 
     command = "Move the glass to the coffee coaster."
-    ran = interface("/api/run", {
+    started = interface("/api/run", {
         "revision": moved["revision"], "command": command, "mode": "offline",
     })
+    assert started["scene"] == moved["scene"]
+    with pytest.raises(HTTPError) as running:
+        interface("/api/scene", {
+            "revision": started["revision"], "operation": "delete", "object_id": "coaster_1",
+        })
+    with running.value as response:
+        assert response.code == 409 and json.load(response)["state"]["running"]
+    motion = trajectory(started, tmp_path / "recordings")
+    arm = motion["active_arm"]
+    positions = f"/telemetry/baxter/{arm}/positions"
+    early_positions = []
+    deadline = monotonic() + 3
+    while len(early_positions) < 2 and monotonic() < deadline:
+        sleep(0.2)
+        live_reader = download_recording(interface, started, tmp_path / "playing.rrd")
+        early_positions = recorded_rows(live_reader, {positions: {"Scalars:scalars"}})[positions, "Scalars:scalars"]
+    assert 1 < len(early_positions) < len(motion["samples"])
+    assert interface("/api/state")["running"]
+    ran = completed_run(interface, started)
     assert ran["revision"] == moved["revision"] + 1
     assert ran["last_event"]["status"] == "success", ran["last_event"]
     glass = scene_object(ran, "glass_1")
@@ -150,9 +192,7 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     for revision in (added, moved, ran, deleted):
         assert revision["rerun"] == initial["rerun"]
 
-    motion = trajectory(ran, tmp_path / "recordings")
     snapshot = trajectory(deleted, tmp_path / "recordings")
-    arm = motion["active_arm"]
     assert motion["samples"][-1]["object_poses"]["glass_1"] == glass["transform"]
     assert snapshot["samples"][0][arm]["positions_rad"] == motion["samples"][-1][arm]["positions_rad"]
     assert "coaster_1" not in snapshot["samples"][0]["object_poses"]
@@ -169,7 +209,8 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
                        check=True, capture_output=True, timeout=10)
 
     coaster = "/world/objects/coaster_1"
-    positions = f"/telemetry/baxter/{arm}/positions"
+    inactive_arm = "left" if arm == "right" else "right"
+    inactive_positions = f"/telemetry/baxter/{inactive_arm}/positions"
     events = "/events/controller"
     commands = "/events/timeline/01_command"
     models = "/events/timeline/04_model"
@@ -178,19 +219,26 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
         coaster: {"Clear:is_recursive", "Points3D:positions", "Transform3D:translation"},
         f"{coaster}/voxels": {"Clear:is_recursive", "Mesh3D:vertex_positions"},
         positions: {"Scalars:scalars"},
+        inactive_positions: {"Scalars:scalars"},
         events: {"TextLog:text"},
         commands: {"StateChange:state"},
         models: {"StateChange:state"},
         metadata: {"TextDocument:text"},
     })
     joint_times = sorted(time for time, _ in rows[positions, "Scalars:scalars"])
-    assert len(set(joint_times)) == len(joint_times) == len(motion["samples"]) + 4
+    assert len(set(joint_times)) == len(joint_times)
+    assert 1 < len(joint_times) <= len(motion["samples"])
     assert joint_times[0] == 0
-    assert any(value == [command] and 0 < time < joint_times[-1]
-               for time, value in rows[commands, "StateChange:state"])
-    assert (joint_times[3], ["offline"]) in rows[models, "StateChange:state"]
-    documents = {time: json.loads(value[0]) for time, value in rows[metadata, "TextDocument:text"]}
-    run = documents[joint_times[3]]
+    assert len(rows[inactive_positions, "Scalars:scalars"]) == 1
+    documents = [
+        (time, json.loads(value[0])) for time, value in rows[metadata, "TextDocument:text"]
+    ]
+    by_revision = {document["event"]["revision"]: (time, document) for time, document in documents}
+    started_time, run = by_revision[ran["revision"]]
+    deleted_time, _ = by_revision[deleted["revision"]]
+    assert 0 < started_time <= joint_times[-1] < deleted_time
+    assert (started_time, [command]) in rows[commands, "StateChange:state"]
+    assert (started_time, ["offline"]) in rows[models, "StateChange:state"]
     assert run["event"]["command"] == command
     assert run["scene"] == moved["scene"]
     assert run["decision"]["backend"] == "offline"
@@ -198,15 +246,13 @@ def test_interface_edits_and_runs_the_simulation(interface, tmp_path):
     steps = run["decision"]["steps"]
     assert steps and all(step["instructions"] and step["selected"] in step["options"] for step in steps)
     assert run["plan"]["actions"]
-    assert sorted(rows[events, "TextLog:text"]) == [
-        (time, [state["last_event"]["message"]])
-        for time, state in zip((joint_times[0], joint_times[1], joint_times[2], joint_times[3], joint_times[-1]),
-                               (initial, added, moved, ran, deleted))
+    assert [value[0] for _, value in sorted(rows[events, "TextLog:text"])] == [
+        state["last_event"]["message"] for state in (initial, added, moved, started, ran, deleted)
     ]
     for entity, geometry in ((coaster, "Points3D:positions"), (f"{coaster}/voxels", "Mesh3D:vertex_positions")):
         assert min(time for time, _ in rows[entity, geometry]) == 0
-        assert rows[entity, "Clear:is_recursive"] == [(joint_times[-1], [False])]
-    assert max(time for time, _ in rows[coaster, "Transform3D:translation"]) < joint_times[-1]
+        assert rows[entity, "Clear:is_recursive"] == [(deleted_time, [False])]
+    assert len(rows[coaster, "Transform3D:translation"]) == 1
 
 
 def test_controller_instances_get_distinct_recordings(tmp_path):

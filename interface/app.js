@@ -4,11 +4,14 @@ const byId = (id) => document.getElementById(id);
 const coordinates = ["x", "y", "z", "roll", "pitch", "yaw"];
 const dimensions = ["size-x", "size-y", "size-z"];
 const degrees = 180 / Math.PI;
+const pollIntervalMs = 450;
 
 let state = null;
 let selectedId = null;
 let adding = false;
 let busy = false;
+let requestInFlight = false;
+let pollTimer = null;
 let displayedPose = null;
 
 function poseFromTransform(matrix) {
@@ -38,14 +41,20 @@ function selectedObject() {
 }
 
 function showMessage(message, kind = "") {
-  byId("message").textContent = message;
-  byId("message").dataset.kind = kind;
+  const status = byId("message");
+  if (status.textContent !== message) status.textContent = message;
+  status.dataset.kind = kind;
+}
+
+function editingLocked() {
+  return busy || !state || state.running === true;
 }
 
 function updateControls() {
-  byId("run-fields").disabled = busy || !state?.models.some((model) => model.available);
-  byId("pose-fields").disabled = busy;
-  byId("add").disabled = busy || !state;
+  const locked = editingLocked();
+  byId("run-fields").disabled = locked || !state.models.some((model) => model.available);
+  byId("pose-fields").disabled = locked;
+  byId("add").disabled = locked;
   byId("refresh").disabled = busy;
   for (const button of byId("objects").querySelectorAll("button")) button.disabled = busy;
 }
@@ -127,25 +136,32 @@ function drawEditor() {
 }
 
 function applyState(next, preferredId = selectedId) {
+  const sceneChanged = busy || !state || next.revision !== state.revision
+    || next.running !== state.running || preferredId !== selectedId;
   state = next;
-  selectedId = state.scene.objects.find((object) => object.object_id === preferredId)?.object_id
-    ?? state.scene.objects[0]?.object_id ?? null;
-  adding = false;
-  byId("frame").textContent = `Frame ${state.scene.frame_id}`;
-  drawModels();
   drawViewer();
-  drawObjects();
-  drawEditor();
+  if (sceneChanged) {
+    selectedId = state.scene.objects.find((object) => object.object_id === preferredId)?.object_id
+      ?? state.scene.objects[0]?.object_id ?? null;
+    adding = false;
+    byId("frame").textContent = `Frame ${state.scene.frame_id}`;
+    drawModels();
+    drawObjects();
+    drawEditor();
+  }
   updateControls();
 }
 
 async function fetchState(path, message, body, preferredId) {
-  if (busy) return;
-  const caller = document.activeElement;
-  busy = true;
+  if (requestInFlight) return;
+  clearTimeout(pollTimer);
+  requestInFlight = true;
+  busy = message !== undefined;
+  const caller = busy ? document.activeElement : null;
   updateControls();
-  showMessage(message);
+  if (busy) showMessage(message);
 
+  let delay = pollIntervalMs;
   try {
     const response = await fetch(path, body === undefined ? {} : {
       method: "POST",
@@ -159,13 +175,20 @@ async function fetchState(path, message, body, preferredId) {
     }
     applyState(payload, preferredId);
     const event = payload.last_event;
-    showMessage(event?.message || "Scene ready.", event?.status === "success" ? "success" : "error");
+    if (payload.running) {
+      showMessage(event?.message || "Simulation running…", "running");
+    } else {
+      showMessage(event?.message || "Scene ready.", event?.status === "success" ? "success" : "error");
+    }
   } catch (error) {
-    showMessage(error.message, "error");
+    delay = 1200;
+    showMessage(!busy && state?.running ? "Could not refresh simulation status. Retrying…" : error.message, "error");
   } finally {
+    requestInFlight = false;
     busy = false;
     updateControls();
-    if (document.activeElement === document.body && caller !== document.body) {
+    if (state?.running) pollTimer = setTimeout(() => fetchState("/api/state"), delay);
+    if (caller && document.activeElement === document.body && caller !== document.body) {
       const focus = caller?.id === "delete"
         ? byId("objects").querySelector('[aria-pressed="true"]') || byId("add")
         : caller;
@@ -178,6 +201,7 @@ byId("refresh").addEventListener("click", () => fetchState("/api/state", "Refres
 
 byId("run-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (editingLocked()) return;
   const command = byId("command").value.trim();
   if (!command) {
     showMessage("Enter a command to run.", "error");
@@ -200,6 +224,7 @@ byId("objects").addEventListener("click", (event) => {
 });
 
 byId("add").addEventListener("click", () => {
+  if (editingLocked()) return;
   adding = true;
   drawObjects();
   drawEditor();
@@ -215,6 +240,7 @@ byId("cancel").addEventListener("click", () => {
 
 byId("object-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (editingLocked()) return;
   const values = coordinates.map((key) => byId(key).valueAsNumber);
   if (!values.every(Number.isFinite)) {
     showMessage("Enter all six pose values.", "error");
@@ -257,6 +283,7 @@ byId("object-form").addEventListener("submit", (event) => {
 });
 
 byId("delete").addEventListener("click", () => {
+  if (editingLocked()) return;
   fetchState("/api/scene", "Deleting the object…", {
     revision: state.revision, operation: "delete", object_id: selectedId,
   });

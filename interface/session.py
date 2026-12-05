@@ -1,10 +1,14 @@
 """Edit a simulated scene and run the existing planner and motion compiler."""
 
 import json
+import logging
 import os
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Event, Lock, Thread
+from time import monotonic
 
 from motion.kinematics import BaxterKinematics, MotionIKError
 from motion.rerun_export import ControllerRecording
@@ -16,6 +20,21 @@ from reasoning.planner import RELATION_FIELDS, validate_scene
 
 RECORDING_NAME = "controller.rrd"
 BLUEPRINT_NAME = "controller.rbl"
+PLAYBACK_INTERVAL = 0.1
+IDLE_INTERVAL = 1.0
+LOG = logging.getLogger(__name__)
+
+
+@dataclass
+class _Playback:
+    trajectory: dict
+    scene: dict
+    final_scene: dict
+    event: dict
+    start_event: dict
+    started_at: float | None = None
+    start_time_s: float = 0.0
+    cursor: int = 0
 
 
 def _normalize_scene(scene):
@@ -44,19 +63,40 @@ class ControllerSession:
         self.operations = Lock()
         self.recording_access = Lock()
         self.model = BaxterKinematics(arm)
+        self._telemetry_model = BaxterKinematics(arm)
         self.state = {"revision": -1}
         self._arm_state = None
+        self._pending = None
+        self._clock_origin = monotonic()
+        self._last_time_s = -1.0
+        self._stopping = Event()
+        self._wake = Event()
+        self._worker = Thread(target=self._stream, name="clanka-simulation", daemon=True)
         scene = _normalize_scene(scene)
         self._recording = ControllerRecording(output_dir / RECORDING_NAME, output_dir / BLUEPRINT_NAME, connect_url)
         try:
             self._publish(scene, {"kind": "scene", "status": "success", "message": "Scene ready."})
+            self._worker.start()
         except BaseException:
             self._recording.close()
             raise
 
     def close(self):
-        with self.operations, self.recording_access:
-            self._recording.close()
+        with self.operations:
+            self._stopping.set()
+            self._wake.set()
+            self._worker.join()
+            with self.recording_access:
+                self._recording.close()
+
+    @contextmanager
+    def recording_snapshot(self):
+        with ExitStack() as files:
+            with self.recording_access:
+                self._recording.flush()
+                source = files.enter_context((self.output_dir / RECORDING_NAME).open("rb"))
+                size = os.fstat(source.fileno()).st_size
+            yield source, size
 
     def _compile(self, actions, scene):
         start = self._arm_state or {"positions_rad": None, "gripper_open": 1.0}
@@ -65,24 +105,38 @@ class ControllerSession:
             initial_positions_rad=start["positions_rad"], initial_gripper_open=start["gripper_open"],
         )
 
-    def _publish(self, scene, event, *, trajectory=None, initial_scene=None):
-        if trajectory is None:
-            trajectory = self._compile([], scene)
-        revision = self.state["revision"] + 1
-        name = f"{revision:06d}"
-        metadata = {**event, "revision": revision}
+    @contextmanager
+    def _stage_trajectory(self, trajectory, revision):
         with TemporaryDirectory(prefix=".pending-", dir=self.output_dir) as temp:
             staging = Path(temp)
             (staging / "trajectory.json").write_text(json.dumps(trajectory, allow_nan=False), encoding="utf-8")
+            yield
+            staging.rename(self.output_dir / f"{revision:06d}")
+
+    def _timeline_time(self, now):
+        return max(now - self._clock_origin, self._last_time_s + 1e-6)
+
+    def _publish(self, scene, event):
+        trajectory = self._compile([], scene)
+        revision = self.state["revision"] + 1
+        with self._stage_trajectory(trajectory, revision):
             with self.recording_access:
-                self._recording.append(
-                    trajectory, scene if initial_scene is None else initial_scene, self.model,
-                    controller=metadata,
+                time_s = self._timeline_time(monotonic()) if revision else 0.0
+                self._last_time_s = time_s
+                self._recording.begin(
+                    trajectory, scene, self._telemetry_model,
+                    controller={**event, "revision": revision}, time_s=time_s,
                 )
-                staging.rename(self.output_dir / name)
-        self._arm_state = trajectory["samples"][-1][self.model.arm]
+                sample = {**trajectory["samples"][0], "time_s": time_s}
+                self._recording.write_samples([sample], self._telemetry_model)
+                self._recording.flush()
+        self._arm_state = sample[self.model.arm]
+        return self._set_state(revision, scene, event)
+
+    def _set_state(self, revision, scene, event, *, running=False):
         self.state = {
             "revision": revision,
+            "running": running,
             "scene": scene,
             "models": _models(),
             "rerun": {
@@ -93,6 +147,83 @@ class ControllerSession:
             "last_event": {key: event[key] for key in ("kind", "status", "message")},
         }
         return self.state
+
+    def _queue(self, trajectory, scene, final_scene, event):
+        revision = self.state["revision"] + 1
+        start_event = {**event, "revision": revision, "status": "running", "message": "Simulating motion."}
+        with self._stage_trajectory(trajectory, revision):
+            playback = _Playback(trajectory, scene, final_scene, event, start_event)
+        with self.recording_access:
+            self._pending = playback
+            state = self._set_state(revision, scene, start_event, running=True)
+        self._wake.set()
+        return state
+
+    def _advance(self, job, now):
+        if job.started_at is None:
+            job.started_at = now
+            job.start_time_s = self._timeline_time(now)
+            self._last_time_s = job.start_time_s
+            self._recording.begin(
+                job.trajectory, job.scene, self._telemetry_model,
+                controller=job.start_event, time_s=job.start_time_s,
+            )
+
+        elapsed = now - job.started_at
+        samples = job.trajectory["samples"]
+        end = job.cursor
+        while end < len(samples) and samples[end]["time_s"] <= elapsed:
+            end += 1
+        if end == job.cursor:
+            return
+
+        batch = [{**sample, "time_s": job.start_time_s + sample["time_s"]} for sample in samples[job.cursor:end]]
+        # A sink may accept part of the batch before it reports an error.
+        # Reserve these timestamps so later writes cannot reuse them.
+        self._last_time_s = batch[-1]["time_s"]
+        self._recording.write_samples(batch, self._telemetry_model)
+        self._recording.heartbeat(self._last_time_s)
+        job.cursor = end
+        if end < len(samples):
+            self._recording.flush(timeout_sec=0)
+            return
+
+        self._last_time_s += 1e-6
+        self._recording.note(self._last_time_s, job.event["message"], idle=True)
+        self._recording.flush()
+        self._arm_state = batch[-1][self.model.arm]
+        self._pending = None
+        self._set_state(job.start_event["revision"], job.final_scene, job.event)
+
+    def _stream(self):
+        while not self._stopping.is_set():
+            with self.recording_access:
+                now = monotonic()
+                job = self._pending
+                try:
+                    if job is not None:
+                        self._advance(job, now)
+                    else:
+                        self._last_time_s = self._timeline_time(now)
+                        self._recording.heartbeat(self._last_time_s)
+                        self._recording.flush(timeout_sec=0)
+                except Exception:
+                    LOG.exception("Simulation telemetry failed")
+                    if job is not None:
+                        self._pending = None
+                        failed = {
+                            **job.event, "status": "error", "message": "Could not stream the simulated motion.",
+                        }
+                        self._set_state(job.start_event["revision"], job.scene, failed)
+                        try:
+                            self._last_time_s = self._timeline_time(monotonic())
+                            self._recording.note(self._last_time_s, failed["message"], idle=True)
+                            self._recording.flush(timeout_sec=0)
+                        except Exception:
+                            LOG.exception("Could not log the failed simulation")
+                interval = PLAYBACK_INTERVAL if self._pending is not None else IDLE_INTERVAL
+            self._wake.wait(max(0., interval - (monotonic() - now)))
+            self._wake.clear()
 
     def edit(self, payload):
         operation = payload.get("operation")
@@ -153,5 +284,5 @@ class ControllerSession:
         except MotionIKError as exc:
             return self._publish(scene, {**event, "status": "error", "message": str(exc)})
         updated = _normalize_scene({**scene, "objects": plan["final_scene"]["objects"]})
-        event["message"] = f"Simulated {len(plan['actions'])} actions. Replay ready in Rerun."
-        return self._publish(updated, event, trajectory=trajectory, initial_scene=scene)
+        event["message"] = f"Simulated {len(plan['actions'])} actions."
+        return self._queue(trajectory, scene, updated, event)

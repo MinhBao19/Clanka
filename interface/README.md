@@ -11,6 +11,8 @@ Open [the controller](http://127.0.0.1:8775/). Pick Offline, JEV, or ChatGPT,
 then enter a tabletop command. The controller runs the existing planner and
 Baxter motion compiler. Edits and completed commands update the session scene,
 and each new command starts from the previous simulated arm pose.
+The controller plays motion in real time in a background worker. You can
+close the browser while a command runs. Scene edits are available between runs.
 
 Add an object by entering its ID, tag, and pose. Select an existing object to
 move or delete it. Position uses metres in the displayed scene frame. Roll,
@@ -25,6 +27,8 @@ the input scene, user command, decision prompts and choices, and action plan.
 Each controller instance appends to one recording and shares one blueprint.
 The app links to both files. Each session stores its recording, blueprint, and
 revision history in `recordings/interface/`.
+Motion telemetry uses `send_columns` batches containing only changed values.
+While the scene is idle, a clock update keeps the Rerun timeline advancing.
 
 Use `--record-only` to save files without a viewer, `--scene` to start with
 another scene, `--arm left` to use the left arm, or `--connect` to target an
